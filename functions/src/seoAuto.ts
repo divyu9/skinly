@@ -608,7 +608,7 @@ export interface FillResult {
  */
 export async function fillMissingSeoPages(
   db: admin.firestore.Firestore,
-  opts: { limit?: number; dryRun?: boolean; kinds?: string[]; gadgets?: string[]; slugs?: string[]; rebuild?: boolean } = {}
+  opts: { limit?: number; dryRun?: boolean; kinds?: string[]; gadgets?: string[]; slugs?: string[]; rebuild?: boolean; ctx?: WriterContext } = {}
 ): Promise<FillResult> {
   const repaired = opts.dryRun ? 0 : await repairAutoPageTypes(db);
   const picked = (opts.slugs || []).map(String).filter(Boolean);
@@ -619,7 +619,7 @@ export async function fillMissingSeoPages(
   const autoPublish = (await setting(db, SETTINGS.autoPublish)) === true;
   out.published = autoPublish;
 
-  const { items, ctx } = await buildQueue(db);
+  const { items, ctx } = await buildQueue(db, opts.ctx);
   const templates = (await db.collection("seoPageTemplates").get()).docs.map((d) => d.data() as any);
   const templateFor = (kind: Target["kind"]) =>
     templates.find((t) => t.pageType === pageTypeFor(kind)) || templates.find((t) => t.pageType === "device");
@@ -778,8 +778,8 @@ export interface SeoStatus {
  * The numbers the SEO Automation screen shows, worked out once and stored,
  * because working them out reads every model, product and mockup.
  */
-export async function computeSeoStatus(db: admin.firestore.Firestore): Promise<SeoStatus> {
-  const { items, targets, ctx, have } = await buildQueue(db);
+export async function computeSeoStatus(db: admin.firestore.Firestore, given?: WriterContext): Promise<SeoStatus> {
+  const { items, targets, ctx, have } = await buildQueue(db, given);
   const pageSnap = await db.collection("seoPages").get();
   const pages = pageSnap.docs.map((d) => d.data() as any);
   const byKind: SeoStatus["byKind"] = {};
@@ -842,14 +842,16 @@ export const seoAutoPages = functionsV1
   .timeZone("UTC")
   .onRun(async () => {
     const db = admin.firestore();
-    const filled = await fillMissingSeoPages(db, { rebuild: false });
+    // Loaded once for the whole run: it was read three times (queue, rewrite, status).
+    const ctx = await loadWriterContext(db);
+    const filled = await fillMissingSeoPages(db, { rebuild: false, ctx });
     const perDay = Number((await setting(db, SETTINGS.perDay)) ?? 0);
     const left = Math.max(0, perDay - filled.created - filled.failed);
-    const rewritten = left ? await rewriteSeoPages(db, { limit: left, rebuild: false }) : null;
+    const rewritten = left ? await rewriteSeoPages(db, { limit: left, rebuild: false, ctx }) : null;
     if (filled.created || rewritten?.rewritten) {
       await requestRebuild(`seo pages: ${filled.created} written, ${rewritten?.rewritten || 0} rewritten`);
     }
-    await computeSeoStatus(db);
+    await computeSeoStatus(db, ctx);
     return null;
   });
 

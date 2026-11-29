@@ -317,6 +317,30 @@ async function readPublishedGuides(project) {
   return out;
 }
 
+/*
+ * Every model's mockup files from mockupCoverage (functions/src/mockupCoverage.ts):
+ * ~1,500 documents, one per phone, each mapping a design's sku to its R2 key.
+ * Querying the 184k mockups model by model cost ~600k Firestore reads a build,
+ * half the bill (Nov 2026). Keyed "brand|model", as the mockups are filed; a
+ * model missing here (or written before `files` existed) falls back to the query.
+ */
+let coverageFiles = null; // a promise, so pages built in parallel share one read
+async function loadCoverageFiles(project) {
+  const map = new Map();
+  for (const d of await readCollection(project, "mockupCoverage")) {
+    if (!d.files || typeof d.files !== "object") continue;
+    const key = `${d.brand}|${d.model}`;
+    map.set(key, { ...(map.get(key) || {}), ...d.files });
+  }
+  return map;
+}
+async function mockupRowsFor(project, brand, model) {
+  coverageFiles ||= loadCoverageFiles(project).catch((e) => { log(`mockupCoverage not read (${e?.message || e}); querying mockups`); return new Map(); });
+  const files = (await coverageFiles).get(`${brand}|${model}`);
+  if (files) return Object.entries(files).map(([sku, r2Key]) => ({ sku, r2Key }));
+  return readMockups(project, brand, model);
+}
+
 /** Every mockup row for one device (the storefront asks the same question). */
 async function readMockups(project, brand, model) {
   const url = `https://firestore.googleapis.com/v1/projects/${project}/databases/(default)/documents:runQuery`;
@@ -2555,7 +2579,7 @@ async function seoPageData(project, seoDocs, data, variantsByProduct) {
     let allDesigns = [];
     if (target.kind === "model") {
       try {
-        const rows = (await readMockups(project, target.brand, target.model)).filter((m) => mockupUrl(m));
+        const rows = (await mockupRowsFor(project, target.brand, target.model)).filter((m) => mockupUrl(m));
         allDesigns = oneRowPerDesign(sel.products, target.brand);
         pictured = allDesigns.map((p) => {
           const sku = p.variants[0]?.sku;

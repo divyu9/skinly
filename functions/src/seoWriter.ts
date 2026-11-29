@@ -86,7 +86,9 @@ export async function loadWriterContext(db: admin.firestore.Firestore): Promise<
     db.collection("products").where("status", "==", "active").get(),
     db.collection("variants").select("productId", "sku").get(),
     db.collection("collectionProducts").get(),
-    db.collection("mockups").select("supportedModelId").get(),
+    // One document per model (mockupCoverage.ts), not the 184k mockups: that
+    // read alone was ~184k reads each time the context loaded (Nov 2026 bill).
+    db.collection("mockupCoverage").select("skus").get(),
     db.collection("orders").select("items", "paymentStatus", "paymentMethod").get(),
     db.collection("modelRequests").select("brandName", "modelName").get(),
     db.collection("settings").doc("shipping").get(),
@@ -122,8 +124,9 @@ export async function loadWriterContext(db: admin.firestore.Firestore): Promise<
 
   const mockups = new Map<string, number>();
   for (const d of mockSnap.docs) {
-    const id = d.get("supportedModelId");
-    if (id) mockups.set(id, (mockups.get(id) || 0) + 1);
+    // Its codes: one per mockup row on every model today (checked 29 Nov 2026).
+    const skus = d.get("skus");
+    if (Array.isArray(skus) && skus.length) mockups.set(d.id, skus.length);
   }
 
   const ordered = new Map<string, number>();
