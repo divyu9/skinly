@@ -21,10 +21,10 @@ export function followUpText(order: any, payLink: string): string {
     `Aapka order ₹${Math.round(order.total || 0)} ka payment poora nahi ho paaya:`,
     ...items,
     ``,
-    `Kya payment mein koi dikkat ya error aaya? Batayiye, hum turant solve kar denge 🙏`,
+    `Kya payment mein koi error aaya, ya model ko lekar koi confusion hai? Batayiye, hum turant solve kar denge 🙏`,
     ...(payLink ? [``, `Yahan se seedha payment poora kar sakte hain:`, payLink] : []),
     ``,
-    `UPI se pay karna ho ya koi aur sawaal ho, isi chat pe reply kar dijiye.`,
+    `Koi aur sawaal ho to isi chat pe reply kar dijiye.`,
   ].join("\n");
 }
 
