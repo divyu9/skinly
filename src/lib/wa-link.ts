@@ -61,3 +61,17 @@ export function openWhatsApp(ev: { preventDefault(): void; stopPropagation(): vo
   const w = window.open(waUrl(phone, text), TAB);
   if (w) { try { w.opener = null; } catch { /* cross-origin already */ } w.focus(); }
 }
+
+/**
+ * For a message that needs a server round-trip first (the order's pay link).
+ * The tab is opened inside the click, before the wait, or the browser blocks it
+ * as a popup; it is pointed at the chat once the text is ready.
+ */
+export function openWhatsAppAfter(phone: string, text: Promise<string>) {
+  const w = window.open("about:blank", isPhone() ? "_blank" : TAB);
+  text.then((t) => {
+    const url = waUrl(phone, t);
+    if (w) { w.location.href = url; try { w.focus(); } catch { /* ignore */ } }
+    else window.location.href = url;
+  });
+}

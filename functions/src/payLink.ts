@@ -186,3 +186,18 @@ export const paymentNudges = functionsV1
     await sendPaymentNudges(admin.firestore());
     return null;
   });
+
+/*
+ * The admin's "Follow up on WhatsApp" button on an unpaid order (orders list).
+ * The pay link's token is an HMAC only the server can make, so the browser asks
+ * for it here; admins only.
+ */
+export const adminPayLink = functionsV1.https.onCall(async (data: any, context: any) => {
+  const { requireAdmin } = await import("./auth");
+  await requireAdmin(context);
+  const orderId = String(data?.orderId || "");
+  if (!orderId) return { payLink: "" };
+  const o = (await admin.firestore().collection("orders").doc(orderId).get()).data() as any;
+  if (!o || o.paymentStatus === "success" || o.isDeleted || o.status === "cancelled") return { payLink: "" };
+  return { payLink: payLinkUrl(orderId, "admin_whatsapp") };
+});

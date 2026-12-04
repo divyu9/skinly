@@ -32,15 +32,28 @@ import { ManualOrderDialog } from "./manual-order-dialog.tsx";
 import { buildPackList, packListText as packListTextOf } from "@/lib/pack-list";
 import { DelhiveryBulkDialog } from "./_components/DelhiveryBulkDialog.tsx";
 import { PackageCell, type PackageInfo } from "./_components/PackageCell.tsx";
+import { PaymentFollowUpButton } from "./_components/PaymentFollowUpButton.tsx";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu.tsx";
 import { ORDER_STATUSES } from "@/lib/normalize-order.ts";
 import { ADMIN_STATUS_LABELS, STATUS_BADGE, STATUS_DOT } from "@/lib/order-label.ts";
 
 type DateFilter = "7" | "15" | "30" | "60" | "90" | "custom" | "all";
 
+const ORDERS_QS_KEY = "skinly_admin_orders_qs";
+
 function AdminOrdersPageInner() {
   const navigate = useNavigate();
-  const [params, setParams] = useSearchParams();
+  const [urlParams, setParams] = useSearchParams();
+  /*
+   * "Back to Orders" and the sidebar open /backend-skinly/orders with no
+   * filters, which landed on Processing even when you came from Pending
+   * payment. The last filters are kept for the browser tab and used when
+   * the URL brings none.
+   */
+  const [params] = useState(() => {
+    if (urlParams.toString()) return urlParams;
+    try { return new URLSearchParams(sessionStorage.getItem(ORDERS_QS_KEY) || ""); } catch { return urlParams; }
+  });
   /*
    * ?q= seeds the search, so "See orders" on a customer lands here already
    * filtered to them. The tab widens to All at the same time, or a customer
@@ -75,7 +88,8 @@ function AdminOrdersPageInner() {
     if (dateFilter === "custom" && customStartDate) next.set("from", ymd(customStartDate));
     if (dateFilter === "custom" && customEndDate) next.set("to", ymd(customEndDate));
     if (sortBy && statusFilter === "delivered") next.set("sort", sortBy);
-    if (next.toString() !== params.toString()) setParams(next, { replace: true });
+    try { sessionStorage.setItem(ORDERS_QS_KEY, next.toString()); } catch { /* private mode */ }
+    if (next.toString() !== urlParams.toString()) setParams(next, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statusFilter, searchTerm, paymentFilter, dateFilter, customStartDate, customEndDate, sortBy]);
 
@@ -1206,6 +1220,10 @@ function AdminOrdersPageInner() {
                         <div className="text-xs tabular-nums text-muted-foreground">
                           {order.shippingAddress?.phone || order.phone || "—"}
                         </div>
+                        {/* Left at the payment step: one click to ask why, with their pay link. */}
+                        {(pay === "pending" || pay === "failed") && order.paymentMethod !== "cod" && !order.isDeleted && order.status !== "cancelled" && (
+                          <PaymentFollowUpButton order={order} />
+                        )}
                       </td>
 
                       <td className="px-3 py-2.5">
