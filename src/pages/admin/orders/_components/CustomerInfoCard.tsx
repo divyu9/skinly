@@ -117,6 +117,19 @@ export function CustomerInfoCard({
         <CardHeader>
           <div className="flex items-center justify-between">
             <CardTitle>Customer & Shipping Details</CardTitle>
+            {shippingAddress.phone && (
+              <a
+                href={waUrl(digits(shippingAddress.phone), greeting(shippingAddress.fullName, orderNumber))}
+                onClick={(ev) => openWhatsApp(ev, digits(shippingAddress.phone), greeting(shippingAddress.fullName, orderNumber))}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="WhatsApp this customer (greeting prefilled)"
+                className="inline-flex items-center gap-2 rounded-lg bg-green-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-green-700"
+              >
+                <MessageCircleIcon className="size-4" />
+                WhatsApp customer
+              </a>
+            )}
           </div>
         </CardHeader>
         <CardContent>
@@ -147,7 +160,7 @@ export function CustomerInfoCard({
                         target="_blank"
                         rel="noopener noreferrer"
                         title="WhatsApp this customer (greeting prefilled)"
-                        className="ml-1 inline-flex items-center gap-1 rounded-full border border-green-600/30 bg-green-50 px-2 py-0.5 text-xs font-medium text-green-700 hover:bg-green-100"
+                        className="ml-1 inline-flex items-center gap-1 rounded-full bg-green-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-green-700"
                       >
                         <MessageCircleIcon className="size-3.5" />
                         WhatsApp
