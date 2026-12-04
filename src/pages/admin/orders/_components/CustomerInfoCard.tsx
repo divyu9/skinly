@@ -32,7 +32,17 @@ export interface ShippingAddress {
   pincode: string;
 }
 
+const digits = (p: string) => String(p).replace(/\D/g, "").slice(-10);
+
+/** The opening line; the admin types the rest of the message after it. */
+function greeting(fullName: string | undefined, orderNumber?: string | number) {
+  const first = String(fullName || "").trim().split(/\s+/)[0];
+  return `Hi ${first || "there"}, greetings from Skinly! This is regarding your order${orderNumber ? ` #${orderNumber}` : ""}. `;
+}
+
 interface CustomerInfoCardProps {
+  /** Shown in the WhatsApp greeting ("regarding your order #4139"). */
+  orderNumber?: string | number;
   shippingAddress: ShippingAddress;
   email?: string;
   // Customer dialog
@@ -99,6 +109,7 @@ export function CustomerInfoCard({
   onCloseEditAddress,
   onAddressFormChange,
   onSaveAddress,
+  orderNumber,
 }: CustomerInfoCardProps) {
   return (
     <>
@@ -131,14 +142,15 @@ export function CustomerInfoCard({
                     <>
                       <Copy value={shippingAddress.phone} what="Phone" />
                       <a
-                        href={waUrl(String(shippingAddress.phone).replace(/\D/g, "").slice(-10))}
-                        onClick={(ev) => openWhatsApp(ev, String(shippingAddress.phone).replace(/\D/g, "").slice(-10))}
+                        href={waUrl(digits(shippingAddress.phone), greeting(shippingAddress.fullName, orderNumber))}
+                        onClick={(ev) => openWhatsApp(ev, digits(shippingAddress.phone), greeting(shippingAddress.fullName, orderNumber))}
                         target="_blank"
                         rel="noopener noreferrer"
-                        title="Message this customer on WhatsApp"
-                        className="text-muted-foreground hover:text-green-600"
+                        title="WhatsApp this customer (greeting prefilled)"
+                        className="ml-1 inline-flex items-center gap-1 rounded-full border border-green-600/30 bg-green-50 px-2 py-0.5 text-xs font-medium text-green-700 hover:bg-green-100"
                       >
                         <MessageCircleIcon className="size-3.5" />
+                        WhatsApp
                       </a>
                     </>
                   )}

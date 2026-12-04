@@ -693,6 +693,7 @@ function OrderDetailPageInner() {
         <div className="space-y-6">
           <CustomerInfoCard
             shippingAddress={shippingAddress}
+            orderNumber={(order as any).orderNumber}
             email={orderEmail}
             showEditCustomerDialog={showEditCustomerDialog}
             customerForm={customerForm}
