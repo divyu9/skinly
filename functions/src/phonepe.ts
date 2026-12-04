@@ -11,7 +11,7 @@ import { confirmOrder } from "./orderConfirm";
 import { sendPurchaseForOrder } from "./metaCapi";
 
 // PhonePe Config from Firebase environment config or secrets
-const getPhonePeConfig = () => {
+export const getPhonePeConfig = () => {
   const merchantId = process.env.PHONEPE_MERCHANT_ID || "";
   const saltKey = process.env.PHONEPE_SALT_KEY || "";
   const saltIndex = process.env.PHONEPE_SALT_INDEX || "1";
@@ -29,7 +29,7 @@ const getPhonePeConfig = () => {
   return { merchantId, saltKey, saltIndex, v1BaseUrl };
 };
 
-const generateXVerify = (base64Payload: string, endpoint: string, saltKey: string, saltIndex: string) => {
+export const generateXVerify = (base64Payload: string, endpoint: string, saltKey: string, saltIndex: string) => {
   const stringToHash = base64Payload + endpoint + saltKey;
   const sha256Hash = crypto.createHash("sha256").update(stringToHash).digest("hex");
   return `${sha256Hash}###${saltIndex}`;
@@ -519,6 +519,15 @@ export const paymentCallback = onRequest(async (req: any, res: any) => {
 
     const state = d.state || (payload?.code === "PAYMENT_SUCCESS" ? "COMPLETED"
       : payload?.code === "PAYMENT_ERROR" ? "FAILED" : undefined);
+
+    // A refund's result comes to this same signed endpoint (phonepeRefund.ts
+    // gives PhonePe this URL). Refund ids are their own documents, so they
+    // never reach the payment logic below.
+    const { applyRefundResult } = await import("./phonepeRefund");
+    if (await applyRefundResult(String(merchantTransactionId), state, payload?.code, d, "callback")) {
+      res.status(200).send("OK");
+      return;
+    }
 
     const applied = await applyPaymentResult(merchantTransactionId, state, d.amount, "callback", {
       code: payload?.code,
