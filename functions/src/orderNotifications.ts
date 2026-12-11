@@ -1,4 +1,5 @@
-import { EXTRA_TEMPLATES, extraOn, sendEmailVia, sendExtraEmail } from "./emailVia";
+import { orderHasSkin } from "./skinCheck";
+import { emailRoute, EXTRA_TEMPLATES, extraOn, sendEmailVia, sendExtraEmail } from "./emailVia";
 import { msg91Ref } from "./emailEvents";
 import { onCall, HttpsError } from "firebase-functions/v1/https";
 import { requireAdmin } from "./auth";
@@ -176,6 +177,8 @@ export async function sendUsecaseEmail(
             ? `Expected by ${new Date(Number(order.expectedDeliveryAt) + 5.5 * 3600000).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "short", timeZone: "UTC" })}`
             : "We'll send you updates on WhatsApp as it moves",
         };
+  // Backendwala's copies leave the "how to apply" parts out when the order has no skin in it.
+  if (extra || (await emailRoute(db, usecaseKey)) === "backendwala") variables.hasSkin = (await orderHasSkin(db, items)) ? "yes" : "no";
   if (extra) return sendExtraEmail(db, usecaseKey, to, name, variables, { recipientUserId: order.userId || null, relatedOrderId: orderId });
 
   const res = await sendEmailVia(db, usecaseKey, authkey, {

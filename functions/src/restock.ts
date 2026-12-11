@@ -1,4 +1,5 @@
 import { sendEmailVia } from "./emailVia";
+import { isApplySkin } from "./skinCheck";
 import * as admin from "firebase-admin";
 import { marketingFrom } from "./mailFrom";
 
@@ -134,6 +135,7 @@ export async function notifyRestocked(
         image: String(product.images?.[0]?.url || (typeof product.images?.[0] === "string" ? product.images[0] : "") || product.designImageUrl || ""),
         price: variant.price ? `₹${variant.price}` : "",
         url: `https://goskinly.com/products/${product.slug || waiting.docs[0].data().productSlug || ""}?utm_source=email&utm_medium=back_in_stock`,
+        hasSkin: isApplySkin(product, String(product.title || "")),
       }).catch((e) => console.error("restock email failed", { variantId, error: e?.message || e }));
     }
   }
@@ -147,7 +149,7 @@ async function sendRestockEmail(
   db: admin.firestore.Firestore,
   templateId: string,
   to: string[],
-  p: { productName: string; variant: string; image: string; price: string; url: string }
+  p: { productName: string; variant: string; image: string; price: string; url: string; hasSkin: boolean }
 ): Promise<void> {
   const img = /^https:\/\//.test(p.image) && !p.image.includes("res.cloudinary.com") ? p.image.replace(/ /g, "%20")
     : "https://mailer-prod-api-assets.s3.ap-southeast-2.amazonaws.com/templates/1765447805-outbound-23404-Skinly_Logo.png";
@@ -159,6 +161,7 @@ async function sendRestockEmail(
     productPhoto: img,
     productPrice: p.price || "Shop now",
     productUrl: p.url,
+    hasSkin: p.hasSkin ? "yes" : "no",
   };
   const res = await sendEmailVia(db, "back_in_stock", process.env.MSG91_AUTH_TOKEN || "", {
       template_id: templateId,

@@ -1,6 +1,7 @@
 import * as functionsV1 from "firebase-functions/v1";
 import * as admin from "firebase-admin";
 import { extraOn } from "./emailVia";
+import { orderHasSkin } from "./skinCheck";
 import { queueWhatsApp, sendUsecaseEmail } from "./orderNotifications";
 import { reviewLinkUrl } from "./reviews";
 
@@ -152,6 +153,8 @@ export async function sendAfterDeliveryEmails(db: admin.firestore.Firestore): Pr
     if (o.source === "manual" && o.autoUpdates !== true) continue;
     const age = now - Number(o.deliveredAt);
     if (guideOn && !o.installGuideMailedAt && age >= DAY && age < 3 * DAY) {
+      // Only a glass, a case or a charger skin in the box: nothing to guide.
+      if (!(await orderHasSkin(db, o.items))) continue;
       if (await sendUsecaseEmail(db, o, d.id, "install_guide").catch(() => false)) {
         await d.ref.update({ installGuideMailedAt: now });
         out.guide++;
