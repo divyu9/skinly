@@ -4,6 +4,7 @@ import { api } from "@/lib/firebase-api";
 import type { Id } from "@/lib/firebase-api";
 import { AdminLayout } from "@/components/admin-layout.tsx";
 import { AdminAlertsCard } from "./admin-alerts-card.tsx";
+import { EmailProviderCard } from "./email-provider-card.tsx";
 import { DeliveryWebhookCard } from "./delivery-webhook-card.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import {
@@ -173,6 +174,7 @@ export default function AdminEmailsPage() {
           </Button>
         </div>
 
+        <EmailProviderCard />
         <AdminAlertsCard />
         <DeliveryWebhookCard />
 
