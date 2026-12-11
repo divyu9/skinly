@@ -1,4 +1,4 @@
-import { sendEmailVia } from "./emailVia";
+import { extraOn, sendEmailVia } from "./emailVia";
 import { msg91Ref } from "./emailEvents";
 import * as functionsV1 from "firebase-functions/v1";
 import * as admin from "firebase-admin";
@@ -58,6 +58,12 @@ export const onWalletCredit = functionsV1.firestore
         customer_name: first, amount_text: rupees(t.amount), reason_line: reasonLine, wallet_balance: rupees(t.balanceAfter),
         wallet_link: `${SITE}/account/wallet?utm_source=whatsapp&utm_medium=wallet_credited`,
       }, String(t.relatedOrderId || "")).catch(() => false);
+    }
+
+    // The referrer's own "reward paid" mail says this already (referrals.ts).
+    if (source === "referral_reward" && await extraOn(db, "referral_reward_paid")) {
+      const ref = t.relatedOrderId ? (await db.collection("orderReferrals").doc(String(t.relatedOrderId)).get()).data() as any : null;
+      if (ref?.referrerEmail) return null;
     }
 
     const tpl = await db.collection("emailUsecaseTemplates").where("usecaseKey", "==", usecaseKey).limit(1).get();

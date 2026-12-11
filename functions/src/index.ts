@@ -63,6 +63,7 @@ export { metaCapiTestPurchase } from "./metaCapi";
 export { syncCart, getCheckoutSnapshot } from "./cartSync";
 export { sendCartSaveOtp, verifyCartSaveOtp } from "./phoneOtp";
 export * from "./walletEmail";
+export * from "./restockRequested";
 export * from "./adminOrderEmail";
 export * from "./contacts";
 export * from "./orderItems";

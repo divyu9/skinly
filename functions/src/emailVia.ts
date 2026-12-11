@@ -37,7 +37,50 @@ export const BACKENDWALA_TEMPLATES: Record<string, string> = {
   back_in_stock: "gs_back_in_stock",
 };
 
-let cache: { at: number; via: string } | null = null;
+/**
+ * Mails MSG91 has no template for. Each is off until switched on in Admin › Emails
+ * (settings/emailProvider.extra.<usecase> = true), and goes only while `via` is "backendwala".
+ */
+export const EXTRA_TEMPLATES: Record<string, string> = {
+  restock_requested: "gs_restock_requested",
+  install_guide: "gs_install_guide",
+  out_for_delivery: "gs_out_for_delivery",
+  review_request: "gs_review_request",
+  referral_friend_ordered: "gs_referral_friend_ordered",
+  referral_reward_paid: "gs_referral_reward_paid",
+};
+
+let cache: { at: number; via: string; extra: Record<string, unknown> } | null = null;
+
+async function provider(db: admin.firestore.Firestore) {
+  if (!cache || Date.now() - cache.at > 60_000) {
+    const d = (await db.collection("settings").doc("emailProvider").get()).data() as any;
+    cache = { at: Date.now(), via: String(d?.via || "msg91"), extra: d?.extra || {} };
+  }
+  return cache;
+}
+
+/** Is this extra mail switched on (and Backendwala the service)? */
+export async function extraOn(db: admin.firestore.Firestore, usecaseKey: string): Promise<boolean> {
+  if (!EXTRA_TEMPLATES[usecaseKey] || !process.env.NOTIFY_SECRET_GOSKINLY) return false;
+  try {
+    const p = await provider(db);
+    return p.via === "backendwala" && p.extra[usecaseKey] === true;
+  } catch { return false; }
+}
+
+/** One extra mail, logged in emailMessages like the rest. The caller has checked extraOn(). */
+export async function sendExtraEmail(
+  db: admin.firestore.Firestore, usecaseKey: string, to: string, name: string,
+  variables: Record<string, string>, meta: Record<string, unknown> = {},
+): Promise<boolean> {
+  const res = await sendBackendwala(usecaseKey, { recipients: [{ to: [{ email: to, name }], variables }] });
+  await db.collection("emailMessages").add({
+    createdAt: Date.now(), recipientEmail: to, usecaseKey, templateName: usecaseKey, sentVia: "backendwala", ...meta,
+    status: res.ok ? "sent" : "failed", ...(res.ok ? {} : { errorMessage: res.text.slice(0, 500) }),
+  });
+  return res.ok;
+}
 
 /** "backendwala" or "msg91" for this usecase. */
 export async function emailRoute(db: admin.firestore.Firestore, usecaseKey: string): Promise<"backendwala" | "msg91"> {
@@ -46,11 +89,7 @@ export async function emailRoute(db: admin.firestore.Firestore, usecaseKey: stri
     const row = await db.collection("emailUsecaseTemplates").where("usecaseKey", "==", usecaseKey).limit(1).get();
     const own = row.empty ? "" : String(row.docs[0].data().sendVia || "");
     if (own === "backendwala" || own === "msg91") return own;
-    if (!cache || Date.now() - cache.at > 60_000) {
-      const s = await db.collection("settings").doc("emailProvider").get();
-      cache = { at: Date.now(), via: String(s.data()?.via || "msg91") };
-    }
-    return cache.via === "backendwala" ? "backendwala" : "msg91";
+    return (await provider(db)).via === "backendwala" ? "backendwala" : "msg91";
   } catch (e: any) {
     console.error("emailRoute: falling back to MSG91", usecaseKey, e?.message || e);
     return "msg91";
@@ -77,7 +116,7 @@ export async function sendEmailVia(
 
 async function sendBackendwala(usecaseKey: string, msg91Body: any): Promise<SendResult> {
   const secret = process.env.NOTIFY_SECRET_GOSKINLY || "";
-  const template = BACKENDWALA_TEMPLATES[usecaseKey];
+  const template = BACKENDWALA_TEMPLATES[usecaseKey] || EXTRA_TEMPLATES[usecaseKey];
   const out: { email: string; ok: boolean; id?: string; error?: string }[] = [];
   let status = 200;
   for (const r of Array.isArray(msg91Body?.recipients) ? msg91Body.recipients : []) {

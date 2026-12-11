@@ -1,4 +1,4 @@
-import { sendEmailVia } from "./emailVia";
+import { EXTRA_TEMPLATES, extraOn, sendEmailVia, sendExtraEmail } from "./emailVia";
 import { msg91Ref } from "./emailEvents";
 import { onCall, HttpsError } from "firebase-functions/v1/https";
 import { requireAdmin } from "./auth";
@@ -111,16 +111,22 @@ export async function sendUsecaseEmail(
   orderId: string,
   usecaseKey: string
 ): Promise<boolean> {
+  const extra = !!EXTRA_TEMPLATES[usecaseKey];   // a mail MSG91 has no template for
   const authkey = process.env.MSG91_AUTH_TOKEN || "";
-  if (!authkey) return false;
+  if (!authkey && !extra) return false;
 
   const to = String(order.email || order.customerEmail || order.guestEmail || "");
   if (!to) return false;
 
-  const tpl = await db.collection("emailUsecaseTemplates")
-    .where("usecaseKey", "==", usecaseKey).limit(1).get();
-  if (tpl.empty || tpl.docs[0].data().enabled !== true) return false;
-  const t = tpl.docs[0].data();
+  let t: any = null;
+  if (extra) {
+    if (!(await extraOn(db, usecaseKey))) return false;
+  } else {
+    const tpl = await db.collection("emailUsecaseTemplates")
+      .where("usecaseKey", "==", usecaseKey).limit(1).get();
+    if (tpl.empty || tpl.docs[0].data().enabled !== true) return false;
+    t = tpl.docs[0].data();
+  }
 
   const items = Array.isArray(order.items) ? order.items : [];
   const name = order.shippingAddress?.fullName || order.customerName || "Customer";
@@ -129,7 +135,7 @@ export async function sendUsecaseEmail(
   // Delivered: the review link, and what a review pays (settings/reviewRewards,
   // on the goods — not shipping — as the order page shows it).
   let reviewLink = "", reviewRewardLine = "";
-  if (usecaseKey === "order_delivered") {
+  if (usecaseKey === "order_delivered" || usecaseKey === "review_request") {
     const { reviewLinkUrl } = await import("./reviews");
     reviewLink = reviewLinkUrl(orderId, "email");
     const r = (await db.collection("settings").doc("reviewRewards").get()).data() as any;
@@ -141,11 +147,7 @@ export async function sendUsecaseEmail(
     }
   }
 
-  const res = await sendEmailVia(db, usecaseKey, authkey, {
-      template_id: t.msg91TemplateId,
-      recipients: [{
-        to: [{ email: to, name }],
-        variables: {
+  const variables: Record<string, string> = {
           customerName: name,
           orderNumber: String(order.orderNumber || "Pending"),
           productName: describeItems(items),
@@ -173,7 +175,14 @@ export async function sendUsecaseEmail(
           deliveryLine: Number(order.expectedDeliveryAt) > Date.now()
             ? `Expected by ${new Date(Number(order.expectedDeliveryAt) + 5.5 * 3600000).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "short", timeZone: "UTC" })}`
             : "We'll send you updates on WhatsApp as it moves",
-        },
+        };
+  if (extra) return sendExtraEmail(db, usecaseKey, to, name, variables, { recipientUserId: order.userId || null, relatedOrderId: orderId });
+
+  const res = await sendEmailVia(db, usecaseKey, authkey, {
+      template_id: t.msg91TemplateId,
+      recipients: [{
+        to: [{ email: to, name }],
+        variables,
       }],
       from: transactionalFrom("GoSkinly"),
       domain: "mail.goskinly.com",

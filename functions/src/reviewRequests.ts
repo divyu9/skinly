@@ -1,6 +1,7 @@
 import * as functionsV1 from "firebase-functions/v1";
 import * as admin from "firebase-admin";
-import { queueWhatsApp } from "./orderNotifications";
+import { extraOn } from "./emailVia";
+import { queueWhatsApp, sendUsecaseEmail } from "./orderNotifications";
 import { reviewLinkUrl } from "./reviews";
 
 /**
@@ -132,6 +133,41 @@ export async function sendReviewRequests(
 }
 
 /**
+ * The two emails after a delivery, each off until switched on (emailVia.ts):
+ * the installation guide 1–3 days after, the review request 3–10 days after.
+ * The upper ages keep a fresh switch from mailing every old customer. One of
+ * each per order; a day's run sends an order at most one of them.
+ */
+export async function sendAfterDeliveryEmails(db: admin.firestore.Firestore): Promise<{ guide: number; review: number }> {
+  const out = { guide: 0, review: 0 };
+  const [guideOn, reviewOn] = await Promise.all([extraOn(db, "install_guide"), extraOn(db, "review_request")]);
+  if (!guideOn && !reviewOn) return out;
+  const now = Date.now();
+  const DAY = 86400000;
+  const snap = await db.collection("orders").where("deliveredAt", ">", now - 10 * DAY).get();
+  for (const d of snap.docs) {
+    if (out.guide + out.review >= PER_RUN) break;
+    const o = d.data() as any;
+    if (o.status !== "delivered" || o.isDeleted === true || o.isReplacement) continue;
+    if (o.source === "manual" && o.autoUpdates !== true) continue;
+    const age = now - Number(o.deliveredAt);
+    if (guideOn && !o.installGuideMailedAt && age >= DAY && age < 3 * DAY) {
+      if (await sendUsecaseEmail(db, o, d.id, "install_guide").catch(() => false)) {
+        await d.ref.update({ installGuideMailedAt: now });
+        out.guide++;
+      }
+    } else if (reviewOn && !o.reviewMailedAt && !o.reviewedAt && age >= ASK_AFTER_DAYS * DAY) {
+      if (await sendUsecaseEmail(db, o, d.id, "review_request").catch(() => false)) {
+        await d.ref.update({ reviewMailedAt: now });
+        out.review++;
+      }
+    }
+  }
+  if (out.guide || out.review) console.log("sendAfterDeliveryEmails", out);
+  return out;
+}
+
+/**
  * Once a day, late morning.
  *
  * 05:30 UTC is 11:00 in Agra — after people are up, well before the evening,
@@ -142,6 +178,8 @@ export const dailyReviewRequests = functionsV1
   .pubsub.schedule("30 5 * * *")
   .timeZone("UTC")
   .onRun(async () => {
-    await sendReviewRequests(admin.firestore());
+    const db = admin.firestore();
+    await sendReviewRequests(db);
+    await sendAfterDeliveryEmails(db).catch((e) => console.error("sendAfterDeliveryEmails failed", e?.message || e));
     return null;
   });

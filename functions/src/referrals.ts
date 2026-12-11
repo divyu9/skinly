@@ -1,3 +1,4 @@
+import { extraOn, sendExtraEmail } from "./emailVia";
 import * as functionsV1 from "firebase-functions/v1";
 import { HttpsError } from "firebase-functions/v1/https";
 import * as admin from "firebase-admin";
@@ -269,10 +270,13 @@ async function tellReferrer(db: admin.firestore.Firestore, ref: any, usecaseKey:
     link: `${site}/account/referrals`,
   };
   try {
+    if (ref.referrerEmail && await extraOn(db, usecaseKey)) {
+      await sendExtraEmail(db, usecaseKey, String(ref.referrerEmail), vars.referrerName, { ...vars, shareLink: vars.link }, { relatedOrderId: orderId });
+    }
     const authkey = process.env.MSG91_AUTH_TOKEN || "";
     const tpl = await db.collection("emailUsecaseTemplates").where("usecaseKey", "==", usecaseKey).limit(1).get();
     const t = tpl.empty ? null : tpl.docs[0].data();
-    if (authkey && t?.enabled === true && t.msg91TemplateId && ref.referrerEmail) {
+    if (authkey && !(await extraOn(db, usecaseKey)) && t?.enabled === true && t.msg91TemplateId && ref.referrerEmail) {
       const res = await fetch("https://control.msg91.com/api/v5/email/send", {
         method: "POST",
         headers: { authkey, "Content-Type": "application/json" },

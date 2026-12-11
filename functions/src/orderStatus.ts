@@ -133,9 +133,9 @@ const STAMP: Partial<Record<OrderStatus, string>> = {
 /** Which message a status sends, where one exists. */
 const NOTICE: Partial<Record<OrderStatus, { email: string; whatsapp: string }>> = {
   shipped: { email: "order_dispatched", whatsapp: "order_dispatched" },
-  // WhatsApp only: "arriving today — keep the COD amount ready" is what saves
-  // a COD parcel from coming back; an email that day is noise.
-  out_for_delivery: { email: "", whatsapp: "out_for_delivery" },
+  // "Arriving today — keep the COD amount ready" is what saves a COD parcel
+  // from coming back. The email is off until switched on (emailVia.ts extras).
+  out_for_delivery: { email: "out_for_delivery", whatsapp: "out_for_delivery" },
   delivered: { email: "order_delivered", whatsapp: "order_delivered" },
   cancelled: { email: "order_cancelled", whatsapp: "order_cancelled" },
 };
