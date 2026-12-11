@@ -1,3 +1,4 @@
+import { sendEmailVia } from "./emailVia";
 import { msg91Ref } from "./emailEvents";
 import { onCall, HttpsError } from "firebase-functions/v1/https";
 import { requireAdmin } from "./auth";
@@ -22,7 +23,6 @@ import { transactionalFrom } from "./mailFrom";
  * lost, because a message could not go out.
  */
 
-const MSG91_EMAIL_ENDPOINT = "https://control.msg91.com/api/v5/email/send";
 
 /** Where "View Your Order" should point. */
 export function orderLinkFor(orderId: string): string {
@@ -141,10 +141,7 @@ export async function sendUsecaseEmail(
     }
   }
 
-  const res = await fetch(MSG91_EMAIL_ENDPOINT, {
-    method: "POST",
-    headers: { authkey, "Content-Type": "application/json" },
-    body: JSON.stringify({
+  const res = await sendEmailVia(db, usecaseKey, authkey, {
       template_id: t.msg91TemplateId,
       recipients: [{
         to: [{ email: to, name }],
@@ -180,10 +177,9 @@ export async function sendUsecaseEmail(
       }],
       from: transactionalFrom("GoSkinly"),
       domain: "mail.goskinly.com",
-    }),
-  });
+    });
 
-  const text = await res.text();
+  const text = res.text;
   await db.collection("emailMessages").add({
     createdAt: Date.now(),
     recipientEmail: to,

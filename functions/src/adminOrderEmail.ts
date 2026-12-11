@@ -1,3 +1,4 @@
+import { sendEmailVia } from "./emailVia";
 import * as functionsV1 from "firebase-functions/v1";
 import { HttpsError } from "firebase-functions/v1/https";
 import * as admin from "firebase-admin";
@@ -64,17 +65,13 @@ export async function sendAdminOrderEmail(db: admin.firestore.Firestore, order: 
     dashboardLink: `${SITE}/backend-skinly`,
   };
 
-  const res = await fetch("https://control.msg91.com/api/v5/email/send", {
-    method: "POST",
-    headers: { authkey, "Content-Type": "application/json" },
-    body: JSON.stringify({
+  const res = await sendEmailVia(db, "admin_new_order", authkey, {
       template_id: tpl.docs[0].data().msg91TemplateId,
       recipients: to.map((email) => ({ to: [{ email, name: "GoSkinly" }], variables })),
       from: transactionalFrom("GoSkinly Orders"),
       domain: "mail.goskinly.com",
-    }),
-  });
-  const text = await res.text();
+    });
+  const text = res.text;
   await db.collection("emailMessages").add({
     createdAt: Date.now(), recipientEmail: to.join(", "), usecaseKey: "admin_new_order",
     templateName: tpl.docs[0].data().templateName || "admin_new_order", msg91TemplateId: tpl.docs[0].data().msg91TemplateId,

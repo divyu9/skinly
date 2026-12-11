@@ -1,3 +1,4 @@
+import { sendEmailVia } from "./emailVia";
 import { msg91Ref } from "./emailEvents";
 import { onCall, HttpsError } from "firebase-functions/v1/https";
 import * as admin from "firebase-admin";
@@ -29,7 +30,6 @@ export function describeItems(items: any[]): string {
     .join(", ");
 }
 
-const MSG91_EMAIL_ENDPOINT = "https://control.msg91.com/api/v5/email/send";
 
 const num = (v: any): number => {
   const n = Number(v);
@@ -237,12 +237,8 @@ export const sendOrderStatusEmail = onCall(async (data: any, context: any) => {
     domain: "mail.goskinly.com",
   };
 
-  const res = await fetch(MSG91_EMAIL_ENDPOINT, {
-    method: "POST",
-    headers: { authkey, "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const text = await res.text();
+  const res = await sendEmailVia(db, usecaseKey, authkey, body);
+  const text = res.text;
   if (!res.ok) {
     console.error("sendOrderStatusEmail: MSG91 refused", { status: res.status, text });
     throw new HttpsError("unavailable", `MSG91: ${text.slice(0, 300)}`);

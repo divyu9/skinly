@@ -1,3 +1,4 @@
+import { sendEmailVia } from "./emailVia";
 import { msg91Ref } from "./emailEvents";
 import * as functionsV1 from "firebase-functions/v1";
 import * as admin from "firebase-admin";
@@ -76,17 +77,13 @@ export const onWalletCredit = functionsV1.firestore
       shopLink: `${SITE}/products?utm_source=email&utm_medium=${usecaseKey}`,
     };
 
-    const res = await fetch("https://control.msg91.com/api/v5/email/send", {
-      method: "POST",
-      headers: { authkey, "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const res = await sendEmailVia(db, usecaseKey, authkey, {
         template_id: tpl.docs[0].data().msg91TemplateId,
         recipients: [{ to: [{ email: to, name: name || first }], variables }],
         from: transactionalFrom("GoSkinly"),
         domain: "mail.goskinly.com",
-      }),
-    });
-    const text = await res.text();
+      });
+    const text = res.text;
     await db.collection("emailMessages").add({
       createdAt: Date.now(), recipientEmail: to, recipientUserId: t.userId || null, usecaseKey,
       templateName: tpl.docs[0].data().templateName || usecaseKey, msg91TemplateId: tpl.docs[0].data().msg91TemplateId,

@@ -1,3 +1,4 @@
+import { sendEmailVia } from "./emailVia";
 import * as admin from "firebase-admin";
 import { marketingFrom } from "./mailFrom";
 
@@ -159,17 +160,13 @@ async function sendRestockEmail(
     productPrice: p.price || "Shop now",
     productUrl: p.url,
   };
-  const res = await fetch("https://control.msg91.com/api/v5/email/send", {
-    method: "POST",
-    headers: { authkey: process.env.MSG91_AUTH_TOKEN || "", "Content-Type": "application/json" },
-    body: JSON.stringify({
+  const res = await sendEmailVia(db, "back_in_stock", process.env.MSG91_AUTH_TOKEN || "", {
       template_id: templateId,
       recipients: to.map((email) => ({ to: [{ email, name: "there" }], variables })),
       from: marketingFrom("GoSkinly"),
       domain: "mail.goskinly.com",
-    }),
-  });
-  const text = await res.text();
+    });
+  const text = res.text;
   await db.collection("emailMessages").add({
     createdAt: Date.now(), recipientEmail: to.join(", "), usecaseKey: "back_in_stock", msg91TemplateId: templateId,
     variables, status: res.ok ? "sent" : "failed", ...(res.ok ? {} : { errorMessage: text.slice(0, 500) }),

@@ -1,3 +1,4 @@
+import { sendEmailVia } from "./emailVia";
 import * as functionsV1 from "firebase-functions/v1";
 import * as admin from "firebase-admin";
 import { queueWhatsApp } from "./orderNotifications";
@@ -220,17 +221,13 @@ async function sendEmail(
   const tpl = await db.collection("emailUsecaseTemplates").where("usecaseKey", "==", usecaseKey).limit(1).get();
   if (tpl.empty || tpl.docs[0].data().enabled !== true) return false;
   const t = tpl.docs[0].data();
-  const res = await fetch("https://control.msg91.com/api/v5/email/send", {
-    method: "POST",
-    headers: { authkey, "Content-Type": "application/json" },
-    body: JSON.stringify({
+  const res = await sendEmailVia(db, usecaseKey, authkey, {
       template_id: t.msg91TemplateId,
       recipients: [{ to: [{ email: to, name }], variables }],
       from: transactionalFrom("GoSkinly"),
       domain: "mail.goskinly.com",
-    }),
-  });
-  const text = await res.text();
+    });
+  const text = res.text;
   await db.collection("emailMessages").add({
     createdAt: Date.now(), recipientEmail: to, recipientUserId: userId || null, usecaseKey,
     templateName: t.templateName || usecaseKey, msg91TemplateId: t.msg91TemplateId,
