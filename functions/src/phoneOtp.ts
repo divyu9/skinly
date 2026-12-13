@@ -56,8 +56,26 @@ async function settings() {
 
 /** The code as a WhatsApp authentication template: body {{1}} and the copy-code button both carry it. */
 async function sendWhatsAppOtp(phone: string, otp: string, tpl: { templateName: string; language: string }) {
-  const key = process.env.FAST2SMS_API_KEY || "";
   const prov = (await admin.firestore().doc("whatsappSettings/provider").get()).data() as any;
+  // Backendwala (since 13 Dec 2026): the portal fills the body {{1}} and the copy-code button from the one value.
+  if (prov?.provider === "backendwala") {
+    const bwKey = process.env.BACKENDWALA_API_KEY || "";
+    if (!bwKey) throw new HttpsError("failed-precondition", "WhatsApp is not set up");
+    const r = await fetch(process.env.BACKENDWALA_API_URL || "https://whatsapp.backendwala.com/v1/messages", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${bwKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ to: `91${phone}`, template: tpl.templateName, language: tpl.language, params: [otp] }),
+    });
+    const t = await r.text();
+    let id = "";
+    try { id = JSON.parse(t)?.id || ""; } catch { /* below */ }
+    if (!r.ok || !id) {
+      console.error("[phoneOtp] backendwala send failed", { status: r.status, body: t.slice(0, 300) });
+      throw new HttpsError("unavailable", "Could not send the code on WhatsApp. Check the number and try again.");
+    }
+    return;
+  }
+  const key = process.env.FAST2SMS_API_KEY || "";
   if (!key || !prov?.phoneNumberId) throw new HttpsError("failed-precondition", "WhatsApp is not set up");
   const version = process.env.FAST2SMS_GRAPH_VERSION || "v26.0";
   const res = await fetch(`https://www.fast2sms.com/dev/whatsapp/${version}/${prov.phoneNumberId}/messages`, {

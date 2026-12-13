@@ -175,6 +175,73 @@ const claim = async (queueId: string): Promise<any | null> => {
   }
 };
 
+/*
+ * Backendwala WhatsApp (whatsapp.backendwala.com, our own Meta Tech Provider) since 13 Dec 2026: the number
+ * +91 93549 11121 moved off Fast2SMS. Its account "Skinly - Mad House Media" holds copies of the same templates
+ * under their Meta names; the portal picks the template by name, fills header / body / button, and charges
+ * its wallet. The API key (bw_live_…) lives in functions/.env as BACKENDWALA_API_KEY.
+ */
+const BW_API = process.env.BACKENDWALA_API_URL || "https://whatsapp.backendwala.com/v1/messages";
+/** The app's usecase → the Meta template name in the Backendwala account. */
+const metaTemplateFor = (usecaseKey: string) =>
+  ({ order_received: "skinly_order_confirmed", model_added: "skinly_model_added2" } as Record<string, string>)[usecaseKey]
+  || (usecaseKey.startsWith("skinly_") ? usecaseKey : `skinly_${usecaseKey}`);
+/** Templates approved with a photo header (Meta refuses them without one). */
+const BW_IMAGE = new Set(["skinly_order_confirmed", "skinly_order_delivered", "skinly_order_dispatched", "skinly_abandoned_cart", "skinly_back_in_stock"]);
+/** Templates whose URL button ends in {{1}}: the fixed start, so the app's full link becomes the {{1}} part. */
+const BW_BUTTON_BASE: Record<string, string> = {
+  skinly_order_dispatched: "https://goskinly.com/orders/",
+  skinly_payment_failed: "https://goskinly.com/pay/",
+  skinly_abandoned_cart: "https://goskinly.com/c/",
+  skinly_back_in_stock: "https://goskinly.com/products/",
+  skinly_review_request: "https://goskinly.com/review/",
+};
+
+async function sendViaBackendwala(a: { queueRef: any; msgSnap: any; msg: any; phone: string; numbered: Record<string, string>; order: string[]; wid: string; bwKey: string; messageId: string }): Promise<boolean> {
+  const { queueRef, msgSnap, msg, phone, numbered, order, wid, bwKey, messageId } = a;
+  const fetch = require("node-fetch");
+  const template = metaTemplateFor(String(msg.usecaseKey || ""));
+  const v = msg.variables || {};
+  const params = order.map((_, i) => String(numbered[String(i + 1)] ?? "").replace(/\s*\n\s*/g, " "));
+  const body: any = { to: `91${phone}`, template, language: "en", params, clientRef: messageId };
+  if (BW_IMAGE.has(template)) body.header = { link: String(v.header_image || "https://goskinly.com/og-default.jpg") };
+  const base = BW_BUTTON_BASE[template];
+  if (base) {
+    const noWww = (u: string) => u.replace(/^(https?:\/\/)www\./i, "$1");
+    const full = noWww(buttonUrlFor(msg.usecaseKey, v));
+    if (!full || !full.startsWith(base)) {
+      const why = `button link ${full ? "does not start with " + base : "missing"}`;
+      await queueRef.update({ status: "failed", failureReason: why });
+      await msgSnap.ref.update({ status: "failed", provider: "backendwala", failureReason: why });
+      return false;
+    }
+    body.buttons = [full.slice(base.length)];
+  }
+  const res = await fetch(BW_API, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${bwKey}`, "Content-Type": "application/json", "Idempotency-Key": String(messageId) },
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  let j: any = {};
+  try { j = JSON.parse(text); } catch { /* below */ }
+  if (!res.ok || !j?.id) {
+    const reason = `Backendwala ${res.status}: ${j?.error?.message || text.slice(0, 200)}`;
+    console.error("backendwala send failed:", { status: res.status, body: text.slice(0, 300) });
+    // 402 = wallet low, 5xx = try again later; anything else is the message itself (template, number) and stops.
+    const retry = res.status === 402 || res.status === 429 || res.status >= 500;
+    await queueRef.update({ status: retry ? "pending" : "failed", failureReason: reason });
+    await msgSnap.ref.update({ status: "failed", provider: "backendwala", failureReason: reason, providerResponse: text.slice(0, 500) });
+    return false;
+  }
+  await queueRef.update({ status: "sent", sentAt: Date.now(), failureReason: admin.firestore.FieldValue.delete() });
+  await msgSnap.ref.update({
+    status: "sent", sentAt: Date.now(), provider: "backendwala", providerResponse: text.slice(0, 500), providerTemplateId: wid,
+    providerTemplateName: template, sentParams: numbered, providerMessageId: String(j.id), ...(body.header ? { headerImage: body.header.link } : {}),
+  });
+  return true;
+}
+
 const sendOne = async (queueRow: any, opts: { ignoreSwitch?: boolean } = {}): Promise<boolean> => {
   const db = admin.firestore();
   const queueRef = db.collection("whatsappQueue").doc(queueRow._id);
@@ -202,11 +269,14 @@ const sendOne = async (queueRow: any, opts: { ignoreSwitch?: boolean } = {}): Pr
    * Authkey stays as a fallback. Keys live in functions/.env, never Firestore.
    */
   const prov = ((await db.doc("whatsappSettings/provider").get()).data() || {}) as any;
-  const provider: "fast2sms" | "authkey" = prov.provider === "fast2sms" ? "fast2sms" : "authkey";
+  const provider: "fast2sms" | "authkey" | "backendwala" =
+    prov.provider === "backendwala" ? "backendwala" : prov.provider === "fast2sms" ? "fast2sms" : "authkey";
   const authkey = process.env.WHATSAPP_AUTHKEY || "";
   const f2sKey = process.env.FAST2SMS_API_KEY || "";
   if (provider === "authkey" && !authkey) throw new Error("WHATSAPP_AUTHKEY not configured");
   if (provider === "fast2sms" && (!f2sKey || !prov.phoneNumberId)) throw new Error("Fast2SMS needs FAST2SMS_API_KEY in functions/.env and the Phone Number ID in Admin › WhatsApp");
+  const bwKey = process.env.BACKENDWALA_API_KEY || "";
+  if (provider === "backendwala" && !bwKey) throw new Error("Backendwala needs BACKENDWALA_API_KEY in functions/.env (portal › Developers › live key)");
 
   const phone = String(msg.recipientPhone || "").replace(/\D/g, "").slice(-10);
   if (!/^[6-9]\d{9}$/.test(phone)) {
@@ -243,7 +313,9 @@ const sendOne = async (queueRow: any, opts: { ignoreSwitch?: boolean } = {}): Pr
   // dropped and the message arrives with empty placeholders.
   // The template registered for this provider (IDs from two providers can collide).
   const tplAll = await db.collection("whatsappTemplates").where("providerTemplateId", "==", wid).get();
-  const tplDoc = tplAll.docs.find((d) => ((d.data() as any).provider || "authkey") === provider) || tplAll.docs[0];
+  // Backendwala sends the same Meta templates Fast2SMS did, so it reads Fast2SMS's rows (variable order).
+  const rowsOf = provider === "backendwala" ? "fast2sms" : provider;
+  const tplDoc = tplAll.docs.find((d) => ((d.data() as any).provider || "authkey") === rowsOf) || tplAll.docs[0];
   const tpl = { empty: !tplDoc, docs: tplDoc ? [tplDoc] : [] };
   const order: string[] = tpl.empty ? [] : (tpl.docs[0].data().variables || []);
   const numbered: Record<string, string> = {};
@@ -273,6 +345,7 @@ const sendOne = async (queueRow: any, opts: { ignoreSwitch?: boolean } = {}): Pr
     : "";
 
   const fetch = require("node-fetch");
+  if (provider === "backendwala") return sendViaBackendwala({ queueRef, msgSnap, msg, phone, numbered, order, wid, bwKey, messageId });
   if (provider === "fast2sms") {
     const meta = f2sMeta;
     // Values in template order. The body may take fewer than the registry

@@ -24,13 +24,16 @@ import { AdminNotifications } from "./_components/admin-notifications.tsx";
 
 type Row = { id: string; photo: boolean; enabled: boolean; docId?: string; savedId: string; savedPhoto: boolean };
 
+/** Backendwala sends the same Meta templates Fast2SMS did, so it keeps using the Fast2SMS template rows. */
+const rowsOf = (p: string) => (p === "backendwala" ? "fast2sms" : p);
+
 export default function WhatsAppAdminPage() {
   const [rows, setRows] = useState<Record<string, Row>>({});
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, { ok: boolean; text: string }>>({});
   // Who sends (whatsappSettings/provider). The API keys stay in functions/.env.
-  const [provider, setProvider] = useState<"authkey" | "fast2sms">("authkey");
+  const [provider, setProvider] = useState<"authkey" | "fast2sms" | "backendwala">("authkey");
   const [phoneNumberId, setPhoneNumberId] = useState("");
   const [savedProvider, setSavedProvider] = useState({ provider: "authkey", phoneNumberId: "" });
   const [f2s, setF2s] = useState<any>(null);
@@ -40,11 +43,11 @@ export default function WhatsAppAdminPage() {
     (async () => {
       const [uc, tpl] = await Promise.all([getDocs(collection(db, "whatsappUsecases")), getDocs(collection(db, "whatsappTemplates"))]);
       const ps = (await getDoc(doc(db, "whatsappSettings", "provider"))).data() as any;
-      const prov = ps?.provider === "fast2sms" ? "fast2sms" : "authkey";
+      const prov = ps?.provider === "backendwala" ? "backendwala" : ps?.provider === "fast2sms" ? "fast2sms" : "authkey";
       setProvider(prov); setPhoneNumberId(String(ps?.phoneNumberId || ""));
       setSavedProvider({ provider: prov, phoneNumberId: String(ps?.phoneNumberId || "") });
       const photoOf = new Map(tpl.docs
-        .filter((d) => (d.data().provider || "authkey") === prov)
+        .filter((d) => (d.data().provider || "authkey") === rowsOf(prov))
         .map((d) => [String(d.data().providerTemplateId || ""), d.data().headerType === "image"]));
       const next: Record<string, Row> = {};
       for (const spec of WHATSAPP_MESSAGES) {
@@ -68,9 +71,9 @@ export default function WhatsAppAdminPage() {
     try {
       if (id) {
         const all = await getDocs(query(collection(db, "whatsappTemplates"), where("providerTemplateId", "==", id)));
-        const mine = all.docs.filter((d) => (d.data().provider || "authkey") === savedProvider.provider);
+        const mine = all.docs.filter((d) => (d.data().provider || "authkey") === rowsOf(savedProvider.provider));
         const t = { empty: !mine.length, docs: mine };
-        const data = { providerTemplateId: id, provider: savedProvider.provider, name: spec.key, variables: spec.vars, headerType: row.photo ? "image" : "none", status: "approved", updatedAt: Date.now() };
+        const data = { providerTemplateId: id, provider: rowsOf(savedProvider.provider), name: spec.key, variables: spec.vars, headerType: row.photo ? "image" : "none", status: "approved", updatedAt: Date.now() };
         if (t.empty) await addDoc(collection(db, "whatsappTemplates"), { ...data, templateName: spec.key, createdAt: Date.now() });
         else await setDoc(t.docs[0].ref, data, { merge: true });
       }
@@ -123,9 +126,11 @@ export default function WhatsAppAdminPage() {
             <p className="mt-0.5 text-sm text-muted-foreground">
               The template IDs below belong to this provider — switching means pasting that provider's IDs.
               Fast2SMS: Phone Number ID is on its WhatsApp dashboard; the API key goes in functions/.env as FAST2SMS_API_KEY.
+              Backendwala: same templates as Fast2SMS (it uses the Fast2SMS rows below); the live API key goes in functions/.env as BACKENDWALA_API_KEY.
             </p>
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <select value={provider} onChange={(e) => setProvider(e.target.value as any)} className="h-9 rounded-md border bg-background px-3 text-sm">
+                <option value="backendwala">Backendwala</option>
                 <option value="fast2sms">Fast2SMS</option>
                 <option value="authkey">Authkey</option>
               </select>
@@ -137,7 +142,7 @@ export default function WhatsAppAdminPage() {
                   if (provider === "fast2sms" && !phoneNumberId) { toast.error("Add the Phone Number ID"); return; }
                   await setDoc(doc(db, "whatsappSettings", "provider"), { provider, phoneNumberId, updatedAt: Date.now() }, { merge: true });
                   setSavedProvider({ provider, phoneNumberId });
-                  toast.success(`Sending through ${provider === "fast2sms" ? "Fast2SMS" : "Authkey"}`);
+                  toast.success(`Sending through ${provider === "backendwala" ? "Backendwala" : provider === "fast2sms" ? "Fast2SMS" : "Authkey"}`);
                   window.location.reload();
                 }}>Save</Button>
               )}
