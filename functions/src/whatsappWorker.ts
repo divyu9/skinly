@@ -61,6 +61,12 @@ const claim = async (queueId: string): Promise<any | null> => {
       if (!isSendableStatus(row.status) && !isStaleClaim(row)) return null;
       if (Number(row.attempts || 0) >= MAX_ATTEMPTS) {
         tx.update(ref, { status: "failed", failureReason: "attempt limit reached" });
+        // Shown on the message too, so the log says Failed (with Retry) instead of sitting at Pending.
+        if (row.messageId) {
+          tx.update(db.collection("whatsappMessages").doc(String(row.messageId)), {
+            status: "failed", failureReason: `Tried ${MAX_ATTEMPTS} times without success — press Retry`,
+          });
+        }
         return null;
       }
 

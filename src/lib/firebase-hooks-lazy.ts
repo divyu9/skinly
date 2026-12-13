@@ -3405,7 +3405,11 @@ export async function runMutation(path: string, args?: any) {
         });
         const queued = await getDocs(query(collection(db, 'whatsappQueue'), where('messageId', '==', args.messageId), limit(1)));
         if (!queued.empty) {
-          await updateDoc(queued.docs[0].ref, { status: 'pending', scheduledFor: Date.now() });
+          // A fresh set of tries: a row that already used its three (e.g. while the old provider's wallet was empty)
+          // would otherwise be marked "attempt limit reached" on the next run and the message would sit pending.
+          await updateDoc(queued.docs[0].ref, { status: 'pending', scheduledFor: Date.now(), attempts: 0 });
+        } else {
+          await addDoc(collection(db, 'whatsappQueue'), { messageId: args.messageId, status: 'pending', attempts: 0, scheduledFor: Date.now(), createdAt: Date.now() });
         }
         return { success: true };
       }
