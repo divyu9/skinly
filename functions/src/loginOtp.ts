@@ -3,6 +3,7 @@ import * as admin from "firebase-admin";
 import * as crypto from "crypto";
 import { requireAuth } from "./auth";
 import { enforceDailyRateLimit } from "./rate-limit";
+import { sendOtpWhatsApp } from "./backendwala";
 
 const OTP_TTL_MS = 10 * 60 * 1000;
 const MAX_ATTEMPTS = 5;
@@ -48,27 +49,7 @@ export const generateLoginOtp = onCall(async (data: any, context: any) => {
 
   const otp = String(crypto.randomInt(100000, 1000000));
 
-  const authkey = process.env.WHATSAPP_AUTHKEY || "";
-  if (!authkey) throw new HttpsError("failed-precondition", "OTP provider is not configured");
-
-  const templateId = process.env.OTP_TEMPLATE_ID || "";
-  if (!templateId) throw new HttpsError("failed-precondition", "OTP template is not configured");
-
-  const fetch = require("node-fetch");
-  const params = new URLSearchParams({
-    authkey,
-    mobile: phoneNumber,
-    country_code: "91",
-    sid: process.env.OTP_SENDER_ID || "",
-    template_id: templateId,
-    otp,
-  });
-
-  const response = await fetch(`https://api.authkey.io/request?${params.toString()}`, { method: "GET" });
-  if (!response.ok) {
-    console.error("OTP send failed:", await response.text());
-    throw new HttpsError("internal", "Could not send OTP. Please try again.");
-  }
+  await sendOtpWhatsApp(phoneNumber, otp, "loginOtp");
 
   await ref.set({
     uid,

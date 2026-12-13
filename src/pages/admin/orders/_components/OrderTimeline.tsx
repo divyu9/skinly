@@ -92,7 +92,7 @@ const when = (ts: number) =>
 /*
  * Every WhatsApp and email this order set off (whatsappMessages and
  * emailMessages carry relatedOrderId), with how far each got: WhatsApp's
- * delivered / read come from the Fast2SMS sync, email's delivered / opened /
+ * delivered / read come from the Backendwala sync, email's delivered / opened /
  * bounced from MSG91's webhook (functions/src/emailEvents.ts).
  */
 const WA_LABEL: Record<string, string> = Object.fromEntries(WHATSAPP_MESSAGES.map((m) => [m.key, m.label]));

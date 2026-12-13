@@ -789,12 +789,10 @@ const h31 = async (c: QueryCtx) => {
                 getDocs(query(collection(db, 'stockNotifications'), where('status', '==', 'notified'), limit(200))),
               ]);
               const usecase: any = uc.empty ? null : uc.docs[0].data();
-              let template: any = null;
-              const wid = usecase?.providerTemplateId;
-              if (wid) {
-                const t = await getDocs(query(collection(db, 'whatsappTemplates'), where('providerTemplateId', '==', wid), limit(1)));
-                template = t.empty ? null : t.docs[0].data();
-              }
+              // Backendwala: the card itself holds the template name and the variable order (Admin › WhatsApp).
+              const template: any = usecase?.templateName && Array.isArray(usecase?.variables)
+                ? { templateName: usecase.templateName, variables: usecase.variables }
+                : null;
               const recent = msgs.docs
                 .map(d => ({ _id: d.id, ...(d.data() as any) }))
                 .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
@@ -809,7 +807,7 @@ const h31 = async (c: QueryCtx) => {
                 }));
               setData({
                 usecase: usecase
-                  ? { enabled: usecase.enabled === true, templateName: usecase.templateName || '', providerTemplateId: wid || '' }
+                  ? { enabled: usecase.enabled === true, templateName: usecase.templateName || '' }
                   : null,
                 template: template
                   ? { name: template.templateName || '', variables: template.variables || [] }
@@ -2726,14 +2724,6 @@ export async function runMutation(path: string, args?: any) {
         
         const response = await callUpload({ fileName, contentType });
         return response.data?.uploadUrl || "";
-      }
-      
-      if (actionName === 'sendWhatsAppMessage' || actionName === 'sendOrderWhatsApp') {
-        const { getFunctions, httpsCallable } = await import('firebase/functions');
-        const functions = getFunctions();
-        const callWhatsApp = httpsCallable(functions, 'sendWhatsAppMessage');
-        const response = await callWhatsApp(args);
-        return response.data;
       }
       
       if (collectionName === 'seoContentGenerator' && actionName === 'generateSEOContent') {

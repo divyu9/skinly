@@ -410,14 +410,9 @@ function WhatsAppHealth() {
       fix: "Enable it under WhatsApp → Usecases.",
     },
     {
-      ok: !!health.usecase?.providerTemplateId,
-      label: "Linked to an authkey template (wid)",
-      fix: "Set the provider template id on the usecase.",
-    },
-    {
       ok: !!health.template,
-      label: `Template found${health.template?.name ? ` — ${health.template.name}` : ""}`,
-      fix: "Sync templates under WhatsApp → Templates so the variable order is known.",
+      label: `Template set${health.template?.name ? ` — ${health.template.name}` : ""}`,
+      fix: "Open Admin › WhatsApp once (it fills the card), or type the Backendwala template name on the Back in stock card.",
     },
     {
       ok: vars.length > 0 && vars.every((v) => FILLED_VARIABLES.includes(v)),
@@ -432,7 +427,7 @@ function WhatsAppHealth() {
       <CardHeader className="pb-3">
         <CardTitle className="text-base">WhatsApp delivery</CardTitle>
         <CardDescription>
-          {health.notifiedTotal} request(s) already notified. Messages go through authkey; the worker also runs every 5 minutes.
+          {health.notifiedTotal} request(s) already notified. Messages go through Backendwala; the worker also runs every 5 minutes.
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4 lg:grid-cols-2">

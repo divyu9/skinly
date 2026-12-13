@@ -228,8 +228,8 @@ function strings(v: any, path = "", out: Array<[string, string]> = []): Array<[s
 }
 
 /*
- * Replies to the business number (Fast2SMS webhook, set in its WhatsApp
- * dashboard to the URL Admin › Contacts shows). A "STOP" — typed, or Meta's
+ * Replies to the business number (Backendwala's incoming-message webhook, set
+ * in its portal to the URL Admin › Contacts shows). A "STOP" — typed, or Meta's
  * "Stop promotions" button — marks the sender opted out. Every payload is
  * kept in whatsappInbound so the shape can be checked; the provider's format
  * was not documented when this was written, hence the tolerant parsing.

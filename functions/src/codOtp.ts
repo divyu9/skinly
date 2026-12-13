@@ -2,15 +2,15 @@ import { onCall, HttpsError } from "firebase-functions/v1/https";
 import * as admin from "firebase-admin";
 import * as crypto from "crypto";
 import { enforceDailyRateLimit } from "./rate-limit";
+import { sendOtpWhatsApp } from "./backendwala";
 
 /*
  * The phone check before a COD order.
  *
  * Checkout's OTP was a stub: any six digits passed, so anyone could file a
  * cash-on-delivery order against any number — a parcel shipped, refused and
- * paid for twice in courier charges. The code is now sent by SMS (the same
- * Authkey route and template as the login OTP; WhatsApp waits for Meta to
- * approve the business name) and checked here.
+ * paid for twice in courier charges. The code goes out on WhatsApp (the same
+ * Backendwala OTP template as checkout and login) and is checked here.
  *
  * A guest can check out, so neither call needs a signed-in user. Verifying
  * returns a one-time token that placeOrder requires for a COD order while
@@ -45,25 +45,8 @@ const callerIp = (context: any) =>
   String(context?.rawRequest?.headers?.["x-forwarded-for"] || context?.rawRequest?.ip || "unknown").split(",")[0].trim();
 
 async function sendSmsOtp(phone: string, otp: string) {
-  const authkey = process.env.WHATSAPP_AUTHKEY || "";
-  const templateId = process.env.OTP_TEMPLATE_ID || "";
-  if (!authkey || !templateId) throw new HttpsError("failed-precondition", "OTP provider is not configured");
-  const fetch = require("node-fetch");
-  const params = new URLSearchParams({
-    authkey,
-    mobile: phone,
-    country_code: "91",
-    sid: process.env.OTP_SENDER_ID || "",
-    template_id: templateId,
-    otp,
-  });
-  const res = await fetch(`https://api.authkey.io/request?${params.toString()}`, { method: "GET" });
-  const body = await res.text();
-  if (!res.ok) {
-    console.error("[codOtp] send failed:", res.status, body);
-    throw new HttpsError("internal", "Could not send OTP. Please try again.");
-  }
-  return body;
+  await sendOtpWhatsApp(phone, otp, "codOtp");
+  return "sent via Backendwala";
 }
 
 export const generateCodOtp = onCall(async (data: any, context: any) => {

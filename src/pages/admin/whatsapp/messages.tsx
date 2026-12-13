@@ -17,7 +17,7 @@ import { toast } from "sonner";
  * Every WhatsApp message the site queued, newest first, and what became of it.
  *
  * "Sent" only means the provider took the message. Whether the phone got it
- * comes later, from Fast2SMS's delivery reports, which whatsappDeliverySync
+ * comes later, from Backendwala's status for each message, which whatsappDeliverySync
  * copies onto each message every 15 minutes (or now, with "Refresh delivery
  * status"): delivered, read, or failed with Meta's reason in plain words.
  *
@@ -80,9 +80,9 @@ export default function WhatsAppMessagesPage() {
     setSyncing(true);
     try {
       const r: any = (await httpsCallable(getFunctions(), "syncWhatsAppDelivery")({})).data;
-      toast.success(`${r.updated} message${r.updated === 1 ? "" : "s"} updated from ${r.reports} delivery reports`);
+      toast.success(`${r.updated} of ${r.checked} message${r.checked === 1 ? "" : "s"} updated`);
       await load();
-    } catch (e: any) { toast.error(e?.message || "Could not reach Fast2SMS"); }
+    } catch (e: any) { toast.error(e?.message || "Could not reach Backendwala"); }
     finally { setSyncing(false); }
   };
 
@@ -124,7 +124,7 @@ export default function WhatsAppMessagesPage() {
           <div>
             <h1 className="flex items-center gap-2 text-3xl font-extrabold"><MessageSquareIcon className="size-7" /> WhatsApp Messages</h1>
             <p className="mt-1 text-sm text-muted-foreground">
-              Newest first. <b>Sent</b> = Fast2SMS took it; <b>Delivered / Read</b> = it reached the phone; <b>Failed</b> says why. Delivery updates every 15 minutes.
+              Newest first. <b>Sent</b> = Backendwala took it; <b>Delivered / Read</b> = it reached the phone; <b>Failed</b> says why. Delivery updates every 15 minutes.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">

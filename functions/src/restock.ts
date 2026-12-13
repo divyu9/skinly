@@ -82,7 +82,6 @@ export async function notifyRestocked(
       if (waOn) batch.set(msgRef, {
         usecaseKey: "back_in_stock",
         templateName: usecase.templateName,
-        providerTemplateId: usecase.providerTemplateId,
         recipientPhone: n.phoneNumber,
         recipientUserId: n.userId || null,
         // Every name the template editor offers that this message can fill;

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { addDoc, collection, doc, getDoc, getDocs, query, setDoc, where } from "firebase/firestore";
+import { addDoc, collection, doc, getDocs, setDoc } from "firebase/firestore";
 import { getFunctions, httpsCallable } from "firebase/functions";
 import { toast } from "sonner";
 import { CheckCircle2Icon, ImageIcon, LoaderIcon, MessageSquareIcon, SendIcon, TypeIcon } from "lucide-react";
@@ -14,47 +14,45 @@ import { WHATSAPP_MESSAGES, type WhatsAppMessageSpec } from "@/lib/whatsapp-regi
 import { AdminNotifications } from "./_components/admin-notifications.tsx";
 
 /**
- * Admin › WhatsApp: one row per message the site sends.
+ * Admin › WhatsApp: one card per message the site sends, all through Backendwala
+ * (whatsapp.backendwala.com, our own Meta Tech Provider).
  *
- * Paste the Authkey template ID, say whether it was made with a photo header,
- * switch it on, press Test. The variable order comes from the code
- * (lib/whatsapp-registry.ts), so it can't be typed wrong — a hand-entered
- * order is how the old templates came to send the amount where the name goes.
+ * Type the approved template's name as it shows in the portal, say whether it has
+ * a photo header, switch it on, press Test. A new or changed template goes live
+ * from here, no code change. The variable order comes from the code
+ * (lib/whatsapp-registry.ts), so it can't be typed wrong — a hand-entered order is
+ * how the old templates came to send the amount where the name goes.
  */
 
-type Row = { id: string; photo: boolean; enabled: boolean; docId?: string; savedId: string; savedPhoto: boolean };
+type Row = { name: string; photo: boolean; enabled: boolean; docId?: string; savedName: string; savedPhoto: boolean };
 
-/** Backendwala sends the same Meta templates Fast2SMS did, so it keeps using the Fast2SMS template rows. */
-const rowsOf = (p: string) => (p === "backendwala" ? "fast2sms" : p);
+/** The Meta template each message used when Backendwala took over (13 Dec 2026). Keep in step with functions/src/whatsappWorker.ts. */
+const DEFAULT_TEMPLATE: Record<string, string> = { order_received: "skinly_order_confirmed", model_added: "skinly_model_added2" };
+const defaultTemplateFor = (key: string) => DEFAULT_TEMPLATE[key] || `skinly_${key}`;
+const cleanName = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9_]/g, "");
 
 export default function WhatsAppAdminPage() {
   const [rows, setRows] = useState<Record<string, Row>>({});
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, { ok: boolean; text: string }>>({});
-  // Who sends (whatsappSettings/provider). The API keys stay in functions/.env.
-  const [provider, setProvider] = useState<"authkey" | "fast2sms" | "backendwala">("authkey");
-  const [phoneNumberId, setPhoneNumberId] = useState("");
-  const [savedProvider, setSavedProvider] = useState({ provider: "authkey", phoneNumberId: "" });
-  const [f2s, setF2s] = useState<any>(null);
-  const [f2sLoading, setF2sLoading] = useState(false);
 
   useEffect(() => {
     (async () => {
-      const [uc, tpl] = await Promise.all([getDocs(collection(db, "whatsappUsecases")), getDocs(collection(db, "whatsappTemplates"))]);
-      const ps = (await getDoc(doc(db, "whatsappSettings", "provider"))).data() as any;
-      const prov = ps?.provider === "backendwala" ? "backendwala" : ps?.provider === "fast2sms" ? "fast2sms" : "authkey";
-      setProvider(prov); setPhoneNumberId(String(ps?.phoneNumberId || ""));
-      setSavedProvider({ provider: prov, phoneNumberId: String(ps?.phoneNumberId || "") });
-      const photoOf = new Map(tpl.docs
-        .filter((d) => (d.data().provider || "authkey") === rowsOf(prov))
-        .map((d) => [String(d.data().providerTemplateId || ""), d.data().headerType === "image"]));
+      const uc = await getDocs(collection(db, "whatsappUsecases"));
       const next: Record<string, Row> = {};
       for (const spec of WHATSAPP_MESSAGES) {
         const d = uc.docs.find((x) => x.data().usecaseKey === spec.key);
-        const id = String(d?.data().providerTemplateId || "");
-        const photo = id ? (photoOf.get(id) ?? spec.photo) : spec.photo;
-        next[spec.key] = { id, photo, enabled: d?.data().enabled === true, docId: d?.id, savedId: id, savedPhoto: photo };
+        const data = (d?.data() || {}) as any;
+        // A card not saved since the move to Backendwala: its old name came from the previous provider.
+        const fresh = !Array.isArray(data.variables);
+        const name = !fresh && data.templateName ? String(data.templateName) : defaultTemplateFor(spec.key);
+        const photo = typeof data.photo === "boolean" ? data.photo : spec.photo;
+        if (d && fresh) {
+          // Written once so the sender reads the same name, order and photo as this card shows.
+          await setDoc(d.ref, { templateName: name, variables: spec.vars, photo, updatedAt: Date.now() }, { merge: true });
+        }
+        next[spec.key] = { name, photo, enabled: data.enabled === true, docId: d?.id, savedName: name, savedPhoto: photo };
       }
       setRows(next);
       setLoaded(true);
@@ -65,23 +63,18 @@ export default function WhatsAppAdminPage() {
 
   const save = async (spec: WhatsAppMessageSpec, enabled: boolean) => {
     const row = rows[spec.key];
-    const id = row.id.trim();
-    if (enabled && !/^\d+$/.test(id)) { toast.error("Add the template ID (a number) first"); return; }
+    const name = cleanName(row.name);
+    if (!name) { toast.error("Type the template name first"); return; }
     setBusy(`save:${spec.key}`);
     try {
-      if (id) {
-        const all = await getDocs(query(collection(db, "whatsappTemplates"), where("providerTemplateId", "==", id)));
-        const mine = all.docs.filter((d) => (d.data().provider || "authkey") === rowsOf(savedProvider.provider));
-        const t = { empty: !mine.length, docs: mine };
-        const data = { providerTemplateId: id, provider: rowsOf(savedProvider.provider), name: spec.key, variables: spec.vars, headerType: row.photo ? "image" : "none", status: "approved", updatedAt: Date.now() };
-        if (t.empty) await addDoc(collection(db, "whatsappTemplates"), { ...data, templateName: spec.key, createdAt: Date.now() });
-        else await setDoc(t.docs[0].ref, data, { merge: true });
-      }
-      const uc = { usecaseKey: spec.key, displayName: spec.label, providerTemplateId: id, enabled, variableMapping: Object.fromEntries(spec.vars.map((v) => [v, v])), updatedAt: Date.now() };
+      const uc = {
+        usecaseKey: spec.key, displayName: spec.label, templateName: name, variables: spec.vars, photo: row.photo, enabled,
+        variableMapping: Object.fromEntries(spec.vars.map((v) => [v, v])), updatedAt: Date.now(),
+      };
       let docId = row.docId;
       if (docId) await setDoc(doc(db, "whatsappUsecases", docId), uc, { merge: true });
       else docId = (await addDoc(collection(db, "whatsappUsecases"), { ...uc, createdAt: Date.now() })).id;
-      patch(spec.key, { enabled, docId, savedId: id, savedPhoto: row.photo });
+      patch(spec.key, { name, enabled, docId, savedName: name, savedPhoto: row.photo });
       toast.success(`${spec.label}: ${enabled ? "on" : "saved, off"}`);
     } catch (e: any) {
       toast.error(e?.message || "Could not save");
@@ -90,12 +83,12 @@ export default function WhatsAppAdminPage() {
 
   const test = async (spec: WhatsAppMessageSpec) => {
     const row = rows[spec.key];
-    if (row.id !== row.savedId || row.photo !== row.savedPhoto) await save(spec, row.enabled);
+    if (row.name !== row.savedName || row.photo !== row.savedPhoto) await save(spec, row.enabled);
     setBusy(`test:${spec.key}`);
     try {
       const r: any = (await httpsCallable(getFunctions(), "testWhatsAppTemplate")({ usecaseKey: spec.key, variables: spec.sample })).data;
       const ok = r?.status === "sent";
-      setResults((x) => ({ ...x, [spec.key]: { ok, text: ok ? `Sent to …${String(r.phone).slice(-4)} — check the phone and Authkey's report` : r?.response || "Not sent" } }));
+      setResults((x) => ({ ...x, [spec.key]: { ok, text: ok ? `Sent to …${String(r.phone).slice(-4)} — check the phone` : r?.response || "Not sent" } }));
     } catch (e: any) {
       setResults((x) => ({ ...x, [spec.key]: { ok: false, text: e?.message || "Test failed" } }));
     } finally { setBusy(null); }
@@ -112,79 +105,13 @@ export default function WhatsAppAdminPage() {
             <div>
               <h1 className="flex items-center gap-2 text-3xl font-extrabold"><MessageSquareIcon className="size-7" /> WhatsApp messages</h1>
               <p className="mt-1 text-sm text-muted-foreground">
-                Paste each template's ID from Authkey (Templates list, first column), tick <b>Photo</b> if it shows "Media" there, switch it on, press Test.
+                Sent through <a href="https://whatsapp.backendwala.com" target="_blank" rel="noreferrer" className="font-semibold underline">Backendwala</a>. Type each template's name exactly as the portal shows it (approved), set <b>Photo header</b> if it has one, switch it on, press Test.
               </p>
             </div>
             <div className="flex items-center gap-2 text-sm">
               <span className="rounded-full border-2 border-ink bg-[#ffd166] px-3 py-1 font-bold">{onCount} of {WHATSAPP_MESSAGES.length} on</span>
               <Link to="/backend-skinly/whatsapp/messages" className="font-semibold underline">Message log</Link>
             </div>
-          </div>
-
-          <div className="rounded-2xl border-2 border-ink bg-card p-4 shadow-[3px_3px_0_0_var(--ink)]">
-            <h2 className="text-base font-extrabold">Sending through</h2>
-            <p className="mt-0.5 text-sm text-muted-foreground">
-              The template IDs below belong to this provider — switching means pasting that provider's IDs.
-              Fast2SMS: Phone Number ID is on its WhatsApp dashboard; the API key goes in functions/.env as FAST2SMS_API_KEY.
-              Backendwala: same templates as Fast2SMS (it uses the Fast2SMS rows below); the live API key goes in functions/.env as BACKENDWALA_API_KEY.
-            </p>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <select value={provider} onChange={(e) => setProvider(e.target.value as any)} className="h-9 rounded-md border bg-background px-3 text-sm">
-                <option value="backendwala">Backendwala</option>
-                <option value="fast2sms">Fast2SMS</option>
-                <option value="authkey">Authkey</option>
-              </select>
-              {provider === "fast2sms" && (
-                <Input value={phoneNumberId} onChange={(e) => setPhoneNumberId(e.target.value.replace(/\D/g, ""))} placeholder="WABA Phone Number ID" className="w-64" inputMode="numeric" />
-              )}
-              {(provider !== savedProvider.provider || phoneNumberId !== savedProvider.phoneNumberId) && (
-                <Button size="sm" onClick={async () => {
-                  if (provider === "fast2sms" && !phoneNumberId) { toast.error("Add the Phone Number ID"); return; }
-                  await setDoc(doc(db, "whatsappSettings", "provider"), { provider, phoneNumberId, updatedAt: Date.now() }, { merge: true });
-                  setSavedProvider({ provider, phoneNumberId });
-                  toast.success(`Sending through ${provider === "backendwala" ? "Backendwala" : provider === "fast2sms" ? "Fast2SMS" : "Authkey"}`);
-                  window.location.reload();
-                }}>Save</Button>
-              )}
-              {provider === "fast2sms" && (
-                <Button size="sm" variant="outline" disabled={f2sLoading} onClick={async () => {
-                  setF2sLoading(true);
-                  try {
-                    const r: any = (await httpsCallable(getFunctions(), "fast2smsAccount")({})).data;
-                    setF2s(r);
-                  } catch (e: any) { toast.error(e?.message || "Could not reach Fast2SMS"); }
-                  finally { setF2sLoading(false); }
-                }}>{f2sLoading ? "Checking…" : "Check Fast2SMS"}</Button>
-              )}
-              <Link to="/backend-skinly/whatsapp/messages" className="text-sm font-semibold underline">Delivery status per message</Link>
-            </div>
-            {f2s && (
-              <div className="mt-3 space-y-3 text-sm">
-                {f2s.numbers.map((n: any) => (
-                  <div key={n.phoneNumberId} className="rounded-lg bg-muted/50 p-2">
-                    <b>{n.number}</b> · {n.verifiedName || "—"} · name <b>{n.nameStatus || "—"}</b> · {n.connection} · quality {n.quality} · {n.limit}
-                    <div className="text-xs text-muted-foreground">
-                      Phone Number ID: <code>{n.phoneNumberId}</code>{" "}
-                      {n.phoneNumberId !== phoneNumberId && <button type="button" className="underline" onClick={() => setPhoneNumberId(n.phoneNumberId)}>use this</button>}
-                    </div>
-                  </div>
-                ))}
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead className="text-left text-muted-foreground"><tr><th className="p-1">Message ID</th><th className="p-1">Template</th><th className="p-1">Status</th><th className="p-1">Category</th><th className="p-1">Vars</th><th className="p-1">Photo</th><th className="p-1">Button</th></tr></thead>
-                    <tbody>
-                      {f2s.templates.map((t: any) => (
-                        <tr key={t.messageId} className="border-t">
-                          <td className="p-1 font-mono font-bold">{t.messageId}</td><td className="p-1">{t.name}</td><td className="p-1">{t.status}</td>
-                          <td className="p-1">{t.category}</td><td className="p-1">{t.varCount}</td><td className="p-1">{t.hasImage ? "yes" : ""}</td><td className="p-1">{t.dynamicButton ? "dynamic" : ""}</td>
-                        </tr>
-                      ))}
-                      {!f2s.templates.length && <tr><td colSpan={7} className="p-2 text-muted-foreground">No templates yet.</td></tr>}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
           </div>
 
           <AdminNotifications />
@@ -197,14 +124,14 @@ export default function WhatsAppAdminPage() {
               {WHATSAPP_MESSAGES.filter((m) => m.group === g).map((spec) => {
                 const row = rows[spec.key];
                 const res = results[spec.key];
-                const dirty = row.id !== row.savedId || row.photo !== row.savedPhoto;
+                const dirty = row.name !== row.savedName || row.photo !== row.savedPhoto;
                 return (
                   <div key={spec.key} className="rounded-2xl border-2 border-ink bg-card p-4 shadow-[3px_3px_0_0_var(--ink)]">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <h3 className="text-base font-extrabold">{spec.label}</h3>
-                          {row.enabled && row.savedId && <span className="inline-flex items-center gap-1 rounded-full bg-[#28a58b] px-2 py-0.5 text-xs font-bold text-ink"><CheckCircle2Icon className="size-3" /> Live</span>}
+                          {row.enabled && row.savedName && <span className="inline-flex items-center gap-1 rounded-full bg-[#28a58b] px-2 py-0.5 text-xs font-bold text-ink"><CheckCircle2Icon className="size-3" /> Live</span>}
                         </div>
                         <p className="mt-0.5 text-sm text-muted-foreground">{spec.when}</p>
                         <p className="mt-1 text-xs text-muted-foreground">
@@ -217,17 +144,17 @@ export default function WhatsAppAdminPage() {
                       </label>
                     </div>
                     <div className="mt-3 flex flex-wrap items-center gap-2">
-                      <Input value={row.id} onChange={(e) => patch(spec.key, { id: e.target.value.replace(/\D/g, "") })} placeholder="Template ID, e.g. 50314" inputMode="numeric" className="w-44" />
+                      <Input value={row.name} onChange={(e) => patch(spec.key, { name: e.target.value.replace(/\s+/g, "_") })} placeholder="Template name, e.g. skinly_order_confirmed" className="w-72 font-mono" spellCheck={false} />
                       <button
                         type="button"
                         onClick={() => patch(spec.key, { photo: !row.photo })}
                         className={`inline-flex h-9 items-center gap-1.5 rounded-md border-2 px-3 text-sm font-semibold ${row.photo ? "border-ink bg-[#f7b9cd]" : "border-muted bg-background text-muted-foreground"}`}
-                        title="Was the template created with an image header? Authkey's list shows 'Media' for those."
+                        title="Was the template approved with an image header? The portal shows it on the template."
                       >
                         {row.photo ? <ImageIcon className="size-4" /> : <TypeIcon className="size-4" />}{row.photo ? "Photo header" : "Text only"}
                       </button>
                       {dirty && <Button size="sm" onClick={() => void save(spec, row.enabled)} disabled={!!busy}>{busy === `save:${spec.key}` && <LoaderIcon className="mr-1 size-4 animate-spin" />}Save</Button>}
-                      <Button size="sm" variant="outline" onClick={() => void test(spec)} disabled={!!busy || !row.id}>
+                      <Button size="sm" variant="outline" onClick={() => void test(spec)} disabled={!!busy || !row.name}>
                         {busy === `test:${spec.key}` ? <LoaderIcon className="mr-1 size-4 animate-spin" /> : <SendIcon className="mr-1 size-4" />}Test to admin number
                       </Button>
                     </div>

@@ -3,13 +3,14 @@ import * as crypto from "crypto";
 import { onCall, HttpsError } from "firebase-functions/v1/https";
 import { enforceDailyRateLimit } from "./rate-limit";
 import { cleanItems } from "./cartSync";
+import { sendOtpWhatsApp } from "./backendwala";
 
 /**
  * "Save my cart on WhatsApp" with the number proven by a one-time code.
  *
  * The cart page asks a guest for their WhatsApp number. The code goes out
- * as a WhatsApp authentication template (Fast2SMS's Meta-format endpoint,
- * sent at once rather than through the queue); entering it saves the cart
+ * as a WhatsApp authentication template (Backendwala, sent at once rather
+ * than through the queue); entering it saves the cart
  * against that number (cartSnapshots, stage "saved") and records consent,
  * because the box says so next to the button: verifying the number agrees
  * to updates and promotional messages about the order and products. The
@@ -23,8 +24,7 @@ import { cleanItems } from "./cartSync";
  *   { enabled: true, templateName: "<approved authentication template>", language: "en",
  *     checkoutRequired: false }   // true = no order without a verified number
  * The cart page shows the box only while `enabled` is true. Needs
- * FAST2SMS_API_KEY and OTP_PEPPER in functions/.env and the business number's
- * phone_number_id in whatsappSettings/provider.
+ * BACKENDWALA_API_KEY and OTP_PEPPER in functions/.env.
  */
 
 const OTP_TTL_MS = 10 * 60_000;
@@ -54,51 +54,9 @@ async function settings() {
   return { templateName: String(s.templateName), language: String(s.language || "en") };
 }
 
-/** The code as a WhatsApp authentication template: body {{1}} and the copy-code button both carry it. */
-async function sendWhatsAppOtp(phone: string, otp: string, tpl: { templateName: string; language: string }) {
-  const prov = (await admin.firestore().doc("whatsappSettings/provider").get()).data() as any;
-  // Backendwala (since 13 Dec 2026): the portal fills the body {{1}} and the copy-code button from the one value.
-  if (prov?.provider === "backendwala") {
-    const bwKey = process.env.BACKENDWALA_API_KEY || "";
-    if (!bwKey) throw new HttpsError("failed-precondition", "WhatsApp is not set up");
-    const r = await fetch(process.env.BACKENDWALA_API_URL || "https://whatsapp.backendwala.com/v1/messages", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${bwKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ to: `91${phone}`, template: tpl.templateName, language: tpl.language, params: [otp] }),
-    });
-    const t = await r.text();
-    let id = "";
-    try { id = JSON.parse(t)?.id || ""; } catch { /* below */ }
-    if (!r.ok || !id) {
-      console.error("[phoneOtp] backendwala send failed", { status: r.status, body: t.slice(0, 300) });
-      throw new HttpsError("unavailable", "Could not send the code on WhatsApp. Check the number and try again.");
-    }
-    return;
-  }
-  const key = process.env.FAST2SMS_API_KEY || "";
-  if (!key || !prov?.phoneNumberId) throw new HttpsError("failed-precondition", "WhatsApp is not set up");
-  const version = process.env.FAST2SMS_GRAPH_VERSION || "v26.0";
-  const res = await fetch(`https://www.fast2sms.com/dev/whatsapp/${version}/${prov.phoneNumberId}/messages`, {
-    method: "POST",
-    headers: { Authorization: key, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      messaging_product: "whatsapp", recipient_type: "individual", to: `91${phone}`, type: "template",
-      template: {
-        name: tpl.templateName, language: { code: tpl.language },
-        components: [
-          { type: "body", parameters: [{ type: "text", text: otp }] },
-          { type: "button", sub_type: "url", index: "0", parameters: [{ type: "text", text: otp }] },
-        ],
-      },
-    }),
-  });
-  const text = await res.text();
-  let ok = res.ok;
-  try { const j = JSON.parse(text); ok = ok && !j?.error && (j?.messages?.[0]?.id || j?.return === true || j?.status === true); } catch { ok = false; }
-  if (!ok) {
-    console.error("[phoneOtp] send failed", { status: res.status, body: text.slice(0, 300) });
-    throw new HttpsError("unavailable", "Could not send the code on WhatsApp. Check the number and try again.");
-  }
+/** The code as the WhatsApp authentication template, through Backendwala (backendwala.ts). */
+async function sendWhatsAppOtp(phone: string, otp: string, _tpl: { templateName: string; language: string }) {
+  await sendOtpWhatsApp(phone, otp, "phoneOtp");
 }
 
 export const sendCartSaveOtp = onCall(async (data: any, context: any) => {

@@ -1,7 +1,7 @@
 /**
- * Every WhatsApp message the code sends, and exactly what its Authkey template
- * must declare: the variable order is fixed by the code that queues it, so the
- * admin only pastes the template ID (Admin › WhatsApp). Keep in step with
+ * Every WhatsApp message the code sends, and exactly what its template in
+ * Backendwala must declare: the variable order is fixed by the code that queues
+ * it, so the admin only types the template name (Admin › WhatsApp). Keep in step with
  * docs/whatsapp-templates.md, whose text these templates were created from.
  */
 export interface WhatsAppMessageSpec {
@@ -11,7 +11,7 @@ export interface WhatsAppMessageSpec {
   group: "Orders" | "Customer" | "Recovery" | "Model requests" | "Admin";
   /** {{1}}, {{2}}… in order: the names the code fills. */
   vars: string[];
-  /** Created in Authkey with an image header ("Media" in its template list). */
+  /** Approved with an image header (the card's default; the admin can change it). */
   photo: boolean;
   sample: Record<string, string>;
 }
@@ -92,7 +92,7 @@ export const WHATSAPP_MESSAGES: WhatsAppMessageSpec[] = [
     sample: { customer_name: "Priya", product_name: "Aurora Arches Matte iPhone 15 Skin", coupon_line: "Use code BACK10 at checkout for 10% off.", cart_code: "TEST" },
   },
   {
-    key: "back_in_stock", label: "Back in stock", group: "Recovery", photo: false,
+    key: "back_in_stock", label: "Back in stock", group: "Recovery", photo: true,
     when: "To everyone who tapped Notify me, when the product is restocked.",
     vars: ["product_name", "product_url"],
     sample: { product_name: "Aurora Arches Matte iPhone 15 Skin", product_url: `${SITE}/products/refill-hd-glass-autoapply-iphone` },

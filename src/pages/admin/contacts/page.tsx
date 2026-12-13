@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input.tsx";
  * Admin › WhatsApp Contacts: every number the shop has, one row each, built
  * live from orders, model requests, Notify me, carts and accounts
  * (functions/src/contacts.ts). Filters for the usual segments and a CSV for
- * Authkey's broadcast upload.
+ * a broadcast upload.
  *
  * Offers go only to people who said yes: an order message is not permission
  * for marketing. Until the opt-in checkbox is live almost nobody is "opted
@@ -156,13 +156,13 @@ export default function AdminContactsPage() {
           <div className="rounded-xl border-2 border-ink bg-[#fff4d6] p-3 text-sm">
             <b>Offers only to "Opted in".</b> An order or shipping message is not permission for marketing — sending offers to everyone gets the number reported and restricted.
             {(counts.optin || 0) === 0 && " Nobody has opted in yet; the opt-in checkbox is live at checkout, in the model-request forms and on Notify me."}
-            {" "}A customer who replies STOP is opted out automatically once the webhook below is set in Fast2SMS.
+            {" "}A customer who replies STOP is opted out automatically once the webhook below is set in Backendwala.
           </div>
 
           {inboundUrl && (
             <details className="rounded-xl border-2 border-dashed border-ink/40 p-3 text-sm">
-              <summary className="cursor-pointer font-semibold">STOP replies: webhook URL for Fast2SMS</summary>
-              <p className="mt-2 text-muted-foreground">Fast2SMS › WhatsApp › Webhook (incoming messages): paste this URL. Keep it private — it carries a secret.</p>
+              <summary className="cursor-pointer font-semibold">STOP replies: webhook URL for Backendwala</summary>
+              <p className="mt-2 text-muted-foreground">Backendwala portal › webhook for incoming messages: paste this URL. Keep it private — it carries a secret.</p>
               <code className="mt-2 block break-all rounded bg-muted p-2 text-xs">{inboundUrl}</code>
               <Button size="sm" variant="outline" className="mt-2" onClick={() => { void navigator.clipboard.writeText(inboundUrl); toast.success("Copied"); }}>Copy</Button>
             </details>
