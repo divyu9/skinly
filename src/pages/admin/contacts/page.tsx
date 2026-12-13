@@ -227,7 +227,13 @@ export default function AdminContactsPage() {
                         <div className="mt-1">
                           {c.optOut
                             ? <button type="button" className="font-normal text-muted-foreground underline" onClick={() => void setOffers(c, { optOut: false })}>Undo opt-out</button>
-                            : <button type="button" className="font-normal text-muted-foreground underline" onClick={() => void setOffers(c, { optOut: true })}>Opt out</button>}
+                            : <>
+                                {c.optIn !== true && (
+                                  <button type="button" className="mr-2 font-normal text-[#1b7462] underline" title="The customer said yes (on a call or chat)"
+                                    onClick={() => { if (window.confirm(`${c.phone} said yes to offers on WhatsApp (call or chat)?`)) void setOffers(c, { optIn: true }); }}>Said yes</button>
+                                )}
+                                <button type="button" className="font-normal text-muted-foreground underline" onClick={() => void setOffers(c, { optOut: true })}>Opt out</button>
+                              </>}
                         </div>
                       </td>
                     </tr>

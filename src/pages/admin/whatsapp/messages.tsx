@@ -191,7 +191,8 @@ export default function WhatsAppMessagesPage() {
                     </td>
                     <td className="whitespace-nowrap p-3 text-right">
                       <button type="button" className="text-xs underline" onClick={() => setOpen(m)}>Details</button>
-                      {(m.status === "failed" || m.status === "skipped") && !m.test && (
+                      {/* Pending for over 15 minutes means stuck (the worker runs every 5), so it gets Retry too. */}
+                      {(m.status === "failed" || m.status === "skipped" || (m.status === "pending" && Date.now() - Number((m as any).lastAttemptAt || (m as any).createdAt || 0) > 15 * 60_000)) && !m.test && (
                         <button type="button" className="ml-3 text-xs font-semibold underline" onClick={() => void retry(m)}>Retry</button>
                       )}
                     </td>
