@@ -32,6 +32,7 @@ import { ManualOrderDialog } from "./manual-order-dialog.tsx";
 import { buildPackList, packListText as packListTextOf } from "@/lib/pack-list";
 import { DelhiveryBulkDialog } from "./_components/DelhiveryBulkDialog.tsx";
 import { PackageCell, type PackageInfo } from "./_components/PackageCell.tsx";
+import { OrderPhotoCell } from "./_components/OrderPhotoCell.tsx";
 import { PaymentFollowUpButton } from "./_components/PaymentFollowUpButton.tsx";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu.tsx";
 import { ORDER_STATUSES } from "@/lib/normalize-order.ts";
@@ -1151,6 +1152,7 @@ function AdminOrdersPageInner() {
                       onCheckedChange={handleSelectAll}
                     />
                   </th>
+                  <th className="w-20">Photo</th>
                   <th>Order</th>
                   <th>Customer</th>
                   <th>Ships to</th>
@@ -1183,6 +1185,11 @@ function AdminOrdersPageInner() {
                           checked={selectedOrders.has(order._id)}
                           onCheckedChange={(checked) => handleSelectOrder(order._id, checked as boolean)}
                         />
+                      </td>
+
+                      {/* stopPropagation: the large photo is in here too, and a click on it must not open the order. */}
+                      <td className="px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
+                        <OrderPhotoCell items={order.items} orderNumber={order.orderNumber || order.checkoutRef || order.failedOrderNumber || "Pending"} />
                       </td>
 
                       <td className="px-3 py-2.5 whitespace-nowrap">
