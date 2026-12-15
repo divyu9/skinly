@@ -17,6 +17,7 @@ import { designNameOf } from "@/lib/pack-list";
 import { adminStatusLabel, STATUS_BADGE } from "@/lib/order-label.ts";
 import { cn } from "@/lib/utils.ts";
 import { ActivityLog } from "./ActivityLog.tsx";
+import { MeeshoBox } from "./MeeshoBox.tsx";
 
 /**
  * Admin home. One callable (adminDashboard) returns every figure on the
@@ -396,6 +397,8 @@ function DashboardInner() {
           <AlertTriangleIcon className="size-4" /> Showing the last figures — refresh failed: {error}
         </p>
       )}
+
+      <MeeshoBox />
 
       <AlertStrip alerts={data.alerts || []} />
       <TargetBar today={k.today.sales} target={targetOverride ?? data.dailyTarget ?? 0} onSaved={setTargetOverride} />

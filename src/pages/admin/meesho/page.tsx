@@ -593,6 +593,7 @@ function SettingsCard({ settings, onSaved }: { settings: Settings; onSaved: () =
   );
 }
 
+const TABS = ["scan", "labels", "returns", "pieces", "shelf", "sheet", "settings"];
 const CACHE = "skinly_meesho_";
 const store = (k: string, v: unknown) => { try { localStorage.setItem(CACHE + k, JSON.stringify(v)); } catch { /* full or private */ } };
 function readCache(): { state: State; linksAt: number } {
@@ -610,6 +611,8 @@ export function MeeshoDesk() {
   const [first] = useState(readCache);
   const [state, setState] = useState<State>(first.state);
   const [fresh, setFresh] = useState(false);
+  // ?tab=labels: the dashboard's Meesho buttons open the right tab.
+  const [tab, setTab] = useState(() => { const t = new URLSearchParams(location.search).get("tab") || ""; return TABS.includes(t) ? t : "scan"; });
   const [error, setError] = useState("");
   const linksAt = useRef(first.linksAt);
   const [linked, setLinked] = useState(first.linksAt);
@@ -648,7 +651,7 @@ export function MeeshoDesk() {
         <p className="mt-1 hidden text-sm text-muted-foreground md:block">Scan what came back, sell it again on Meesho and Clearance, and keep Meesho's stock right.</p>
       </div>
       {error && <div className="flex items-center gap-3 text-sm text-destructive">{error}<Button size="sm" variant="outline" onClick={load}>Try again</Button></div>}
-        <Tabs defaultValue="scan" className="gap-4">
+        <Tabs value={tab} onValueChange={setTab} className="gap-4">
           {/* One row that slides on a phone. */}
           <TabsList className="h-auto w-full justify-start overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>button]:h-11 [&>button]:flex-none [&>button]:px-4 md:[&>button]:h-9 md:[&>button]:flex-1 md:[&>button]:px-2">
             <TabsTrigger value="scan">Scan return</TabsTrigger>
