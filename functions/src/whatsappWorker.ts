@@ -7,7 +7,6 @@ import { enforceDailyRateLimit } from "./rate-limit";
 import { sendBackendwala, backendwalaStatus, backendwalaReady } from "./backendwala";
 
 const MARKETING_USECASES = new Set(["abandoned_cart", "back_in_stock", "review_request"]);
-const NEEDS_OPT_IN = new Set(["abandoned_cart"]);
 
 const SITE = (process.env.SITE_URL || "https://goskinly.com").replace(/\/+$/, "");
 
@@ -135,17 +134,16 @@ const sendOne = async (queueRow: any, opts: { ignoreSwitch?: boolean } = {}): Pr
   }
 
   /*
-   * Marketing permission (contacts/{phone}, Admin › Contacts). An order
-   * message is not permission for offers (Meta policy, India's DPDP Act):
-   * the abandoned-cart nudge needs the customer's opt-in; back in stock (they
-   * asked for it) and the review request (about their own order) go unless
-   * they said STOP. Order and shipping messages are never held back.
+   * Marketing messages (contacts/{phone}, Admin › Contacts) go to everyone
+   * except a customer who said STOP. The abandoned-cart nudge also needed an
+   * opt-in until 15 Dec 2026; the owner dropped that. Order and shipping
+   * messages are never held back.
    */
   if (!msg.test && MARKETING_USECASES.has(msg.usecaseKey)) {
-    const allowed = await marketingAllowed(phone, NEEDS_OPT_IN.has(msg.usecaseKey));
+    const allowed = await marketingAllowed(phone);
     if (!allowed) {
-      await queueRef.update({ status: "skipped", failureReason: "no marketing permission (not opted in, or said STOP)" });
-      await msgSnap.ref.update({ status: "skipped", failureReason: "no marketing permission" });
+      await queueRef.update({ status: "skipped", failureReason: "customer said STOP to marketing messages" });
+      await msgSnap.ref.update({ status: "skipped", failureReason: "customer said STOP to marketing messages" });
       return false;
     }
   }

@@ -160,17 +160,12 @@ async function recordOptOut(phone10: string, source: string) {
   );
 }
 
-/**
- * Whether a marketing WhatsApp may go to this number. `needOptIn` for
- * promotions nobody asked for (abandoned cart); without it only a STOP blocks
- * (back in stock, which they asked for; a review request about their order).
- */
-export async function marketingAllowed(phone10: string, needOptIn: boolean): Promise<boolean> {
+/** Whether a marketing WhatsApp may go to this number: only a STOP blocks it. */
+export async function marketingAllowed(phone10: string): Promise<boolean> {
   const phone = ten(phone10);
   if (!phone) return false;
   const c = (await admin.firestore().collection("contacts").doc(phone).get()).data() as any;
-  if (c?.optOut === true) return false;
-  return needOptIn ? c?.optIn === true : true;
+  return c?.optOut !== true;
 }
 
 /*

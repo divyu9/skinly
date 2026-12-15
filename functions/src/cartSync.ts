@@ -102,7 +102,7 @@ export const syncCart = onCall(async (data: any, context: any) => {
   await ref.set(patch, { merge: true });
 
   // The offers box ticked at checkout is consent, whether or not they pay;
-  // the cart reminder on WhatsApp needs it (contacts/{phone}.optIn).
+  // kept as the record of it (contacts/{phone}.optIn).
   if ((stage === "checkout" || stage === "saved") && data?.optIn === true && /^[6-9]\d{9}$/.test(phone)) {
     const { recordOptIn } = await import("./contacts");
     await recordOptIn(phone, stage === "saved" ? "cart_save" : "checkout_draft").catch((e) => console.warn("[syncCart] opt-in:", e?.message || e));
