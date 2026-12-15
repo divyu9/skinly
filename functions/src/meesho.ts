@@ -1,0 +1,411 @@
+import * as admin from "firebase-admin";
+import { onCall, HttpsError } from "firebase-functions/v1/https";
+import { requireAdmin } from "./auth";
+import { isBuyable } from "./clearance";
+
+/**
+ * Admin › Meesho: which SKU went out in which parcel, and what came back.
+ *
+ * A Meesho label's barcode is only the AWB. The label PDF prints the AWB and
+ * the SKU together, so the admin uploads the day's labels and the page reads
+ * them in the browser (customer names and addresses never leave it). A parcel
+ * that comes back is then known from its AWB alone.
+ *
+ * A returned skin is already cut for one phone: it is never added to the
+ * design's sheets or roll, which would sell it for any model. It is one
+ * `meeshoPieces` document, offered in two places at once:
+ *   - Meesho: the stock sheet the page makes gives that exact SKU +1;
+ *   - goskinly.com/clearance: a `clearanceItems` piece with the model fixed.
+ * Sold on Clearance, the next sheet takes the 1 off Meesho. Sold on Meesho
+ * (its label is uploaded), the piece leaves Clearance and the packer is told
+ * to send it instead of cutting a new one.
+ *
+ *   meeshoShipments/{AWB}  { awb, lines: [{ sku, qty, orderNo }], orderNos[], returnAwb?, createdAt }
+ *   meeshoReturns/{AWB or order no}  one scanned parcel, so it can't be counted twice
+ *   meeshoPieces/{id}  { sku, design, finish, brand, model, image, productId, status: ready | sold_meesho |
+ *                        damaged | removed, meesho (offer it there), onMeesho (counted in the last sheet
+ *                        uploaded), clearanceItemId, awb, orderNo, scannedAt }
+ *   settings/meesho    { clearanceOn, priceMatte, price3d }
+ *
+ * All of it is read and written here only; firestore.rules has no rule for
+ * these collections, so the client can't reach them.
+ */
+
+const DEFAULTS = { clearanceOn: true, priceMatte: 99, price3d: 149 };
+/** Less roll than this (metres) doesn't make a phone skin. */
+const ROLL_EMPTY_M = 0.2;
+
+const db = () => admin.firestore();
+const cleanAwb = (v: unknown) => String(v ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 40);
+const cleanOrder = (v: unknown) => String(v ?? "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 60);
+const cleanSku = (v: unknown) => String(v ?? "").trim().replace(/\s+/g, " ").slice(0, 120);
+export const norm = (s: unknown) => String(s ?? "").toLowerCase().replace(/\+/g, "plus").replace(/[^a-z0-9]/g, "");
+
+/** "GS5-M-76-Motorola-Edge-50-Fusion" → design M-76, device "Motorola-Edge-50-Fusion". Null: not a skin of ours. */
+export function parseSku(sku: string): { design: string; device: string } | null {
+  const m = /^(?:(?:GS\d?|SK)-)?([A-Z]{1,2}-\d{1,4})-(.+)$/i.exec(sku.trim());
+  return m ? { design: m[1].toUpperCase(), device: m[2] } : null;
+}
+const sameKey = (sku: string) => { const p = parseSku(sku); return p ? `${p.design}|${norm(p.device)}` : norm(sku); };
+
+type Model = { id: string; brand: string; model: string };
+const BRANDS = ["Samsung", "iQOO", "One Plus", "Infinix", "Tecno", "Honor", "Oppo", "Motorola", "Xiaomi", "HUAWEI", "HMD", "Vivo", "Poco",
+  "Lava", "Google", "Realme", "AI+", "Itel", "Apple", "Acer", "Asus", "Nothing", "Zte", "LG", "Lenovo", "CMF", "Sony", "Micromax"];
+// Kept for the life of the function instance: the list is ~2,800 documents.
+const modelCache = new Map<string, Promise<Model[]>>();
+function modelsOf(brand: string | null): Promise<Model[]> {
+  const key = brand || "*";
+  let p = modelCache.get(key);
+  if (!p) {
+    let q: admin.firestore.Query = db().collection("supportedModels").where("category", "==", "phone");
+    if (brand) q = q.where("brandName", "==", brand);
+    p = q.get().then((s) => s.docs.filter((d) => { const x = d.data() as any; return x.isActive !== false && !x.mergedInto; })
+      .map((d) => ({ id: d.id, brand: String((d.data() as any).brandName || ""), model: String((d.data() as any).modelName || "") })));
+    p.catch(() => modelCache.delete(key));
+    modelCache.set(key, p);
+  }
+  return p;
+}
+
+/** The phones a SKU's device part can mean: one when it names the brand, sometimes several when it doesn't ("13-5G"). */
+export function matchModels(device: string, models: Model[]): Model[] {
+  const want = norm(device);
+  const names = (m: Model) => {
+    const b = norm(m.brand), n = norm(m.model);
+    const bare = n.startsWith(b) ? n.slice(b.length) : n;
+    const out = [n, bare, b + bare];
+    if (b === "samsung") { const g = bare.replace(/^galaxy/, ""); out.push(g, `galaxy${g}`, `samsung${g}`, `samsunggalaxy${g}`); }
+    if (b === "apple") { const g = bare.replace(/^iphone/, ""); out.push(g, `iphone${g}`, `apple${g}`, `appleiphone${g}`); }
+    return out;
+  };
+  const exact = models.filter((m) => names(m).includes(want));
+  if (exact.length) return exact;
+  const loose = (s: string) => s.replace(/[45]g$/, "");
+  return models.filter((m) => names(m).some((n) => loose(n) === loose(want)));
+}
+async function deviceOf(raw: string): Promise<Model[]> {
+  // "Oppo-Oppo-A79-5G": some SKUs carry the brand twice.
+  const full = norm(raw);
+  const brand = BRANDS.find((b) => full.startsWith(norm(b)));
+  const b = norm(brand);
+  const device = b && full.startsWith(b + b) ? full.slice(b.length) : full;
+  if (brand) { const hit = matchModels(device, await modelsOf(brand)); if (hit.length) return hit; }
+  return matchModels(device, await modelsOf(null));
+}
+
+/** The listing a design sells as on a phone of this brand, and its price. */
+async function listingOf(design: string, brand: string) {
+  let vs = (await db().collection("variants").where("sku", "==", design).limit(5).get()).docs;
+  if (!vs.length) vs = (await db().collection("variants").where("sku", ">=", `${design}-`).where("sku", "<", `${design}-`).limit(80).get()).docs;
+  if (!vs.length) return null;
+  const ids = [...new Set(vs.map((d) => String((d.data() as any).productId || "")).filter(Boolean))];
+  if (!ids.length) return null;
+  const ps = (await db().getAll(...ids.map((id) => db().doc(`products/${id}`)))).filter((d) => d.exists).map((d) => ({ id: d.id, ...(d.data() as any) }));
+  const fits = (p: any) => {
+    const only = (p.modelBrands || []).map(norm), not = (p.modelBrandsExclude || []).map(norm);
+    return (!only.length || only.includes(norm(brand))) && !not.includes(norm(brand));
+  };
+  const phone = ps.filter((p) => p.gadgetCategory === "phone" && p.productCategory === "skin");
+  const p = phone.find((x) => x.status === "active" && fits(x)) || phone.find(fits) || phone[0];
+  if (!p) return null;
+  const v = vs.map((d) => d.data() as any).find((x) => x.productId === p.id);
+  return {
+    productId: p.id, title: String(p.title || ""), slug: String(p.slug || ""),
+    image: String((p.images || []).map((i: any) => (typeof i === "string" ? i : i?.url)).find(Boolean) || ""),
+    finish: p.finishType === "embossed" ? "3D" : "Matte",
+    variant: String(v?.title || "Default"), price: Number(v?.price) || 0,
+  };
+}
+
+async function stockOf(design: string) {
+  const c = (await db().collection("cutoutInventory").where("cutoutNumber", "==", design).limit(1).get()).docs[0];
+  if (c) { const x = c.data() as any; return { name: String(x.designName || ""), finish: /3d|textur|emboss/i.test(String(x.finish || "")) ? "3D" : "Matte", left: Number(x.sheetsAvailable) || 0, empty: !(Number(x.sheetsAvailable) > 0) }; }
+  const r = (await db().collection("rollInventory").where("rNumber", "==", design).limit(1).get()).docs[0];
+  if (r) { const x = r.data() as any; return { name: String(x.designName || ""), finish: /3d|textur|emboss/i.test(String(x.finish || "")) ? "3D" : "Matte", left: Number(x.metersAvailable) || 0, empty: !(Number(x.metersAvailable) > ROLL_EMPTY_M) }; }
+  return null;
+}
+
+async function settings() {
+  const s = ((await db().doc("settings/meesho").get()).data() || {}) as any;
+  return {
+    clearanceOn: typeof s.clearanceOn === "boolean" ? s.clearanceOn : DEFAULTS.clearanceOn,
+    priceMatte: Number(s.priceMatte) > 0 ? Number(s.priceMatte) : DEFAULTS.priceMatte,
+    price3d: Number(s.price3d) > 0 ? Number(s.price3d) : DEFAULTS.price3d,
+  };
+}
+
+/** What a SKU is: design, phone, picture on that phone, listing and prices. */
+async function describe(sku: string, modelId?: string) {
+  const p = parseSku(sku);
+  if (!p) return { sku, design: "", name: "", finish: "", brand: "", model: "", image: "", candidates: [] as Model[], known: false };
+  const [all, stock, set] = await Promise.all([deviceOf(p.device), stockOf(p.design), settings()]);
+  const picked = modelId ? all.find((m) => m.id === modelId) : undefined;
+  const one = picked || (all.length === 1 ? all[0] : undefined);
+  const [listing, mock] = await Promise.all([
+    listingOf(p.design, one?.brand || ""),
+    one ? db().collection("mockups").where("supportedModelId", "==", one.id).where("sku", "==", p.design).limit(1).get() : Promise.resolve(null),
+  ]);
+  const finish = stock?.finish || listing?.finish || "Matte";
+  return {
+    sku, design: p.design, name: stock?.name || listing?.title || p.design, finish,
+    brand: one?.brand || "", model: one?.model || "", modelId: one?.id || "",
+    image: String((mock?.docs[0]?.data() as any)?.cloudinaryUrl || listing?.image || ""),
+    candidates: one ? [] : all.slice(0, 12), known: true,
+    listing, designEmpty: stock ? stock.empty : null,
+    clearancePrice: finish === "3D" ? set.price3d : set.priceMatte,
+  };
+}
+
+/** A Clearance piece is free to take off sale: not sold, and no checkout is holding it. */
+const clearanceFree = (c: any) => !c || c.status === "removed" || c.status === "draft" || isBuyable(c);
+
+async function importLabels(data: any, uid: string) {
+  const rows: any[] = Array.isArray(data?.labels) ? data.labels.slice(0, 400) : [];
+  const recordOnly = data?.recordOnly === true;
+  const returnAwb = data?.source === "returns_report";
+  const labels = new Map<string, Array<{ sku: string; qty: number; orderNo: string }>>();
+  for (const r of rows) {
+    const awb = cleanAwb(r?.awb);
+    const lines = (Array.isArray(r?.lines) ? r.lines : []).map((l: any) => ({
+      sku: cleanSku(l?.sku), qty: Math.max(1, Math.min(50, Math.floor(Number(l?.qty) || 1))), orderNo: cleanOrder(l?.orderNo),
+    })).filter((l: any) => l.sku);
+    if (awb.length >= 8 && lines.length) labels.set(awb, lines);
+  }
+  if (!labels.size) throw new HttpsError("invalid-argument", "No label with an AWB and a SKU was found");
+
+  let added = 0, already = 0;
+  const use: Array<{ awb: string; orderNo: string; sku: string; piece: string; image: string }> = [];
+  const ready = recordOnly || returnAwb ? [] : (await db().collection("meeshoPieces").where("status", "==", "ready").get()).docs;
+  const taken = new Set<string>();
+  for (const [awb, lines] of labels) {
+    const ref = db().collection("meeshoShipments").doc(awb);
+    try {
+      await ref.create({ awb, lines, orderNos: lines.map((l) => l.orderNo).filter(Boolean), ...(returnAwb ? { returnAwb: true } : {}), createdAt: Date.now(), createdBy: uid });
+    } catch (e: any) {
+      // Uploaded before (gRPC 6 = already exists): its ready piece was decided then.
+      if (e?.code !== 6) throw e;
+      already++;
+      continue;
+    }
+    added++;
+    const used: string[] = [];
+    for (const l of lines) {
+      for (let n = 0; n < l.qty; n++) {
+        for (const d of ready) {
+          if (taken.has(d.id) || sameKey(String((d.data() as any).sku)) !== sameKey(l.sku)) continue;
+          const ok = await db().runTransaction(async (tx) => {
+            const p = (await tx.get(d.ref)).data() as any;
+            if (p?.status !== "ready") return false;
+            const cref = p.clearanceItemId ? db().collection("clearanceItems").doc(p.clearanceItemId) : null;
+            const c = cref ? ((await tx.get(cref)).data() as any) : null;
+            if (c && !clearanceFree(c)) return false; // sold there, or someone is paying for it now
+            // Meesho took the 1 off its own count when it sold, so nothing is left to correct there.
+            tx.update(d.ref, { status: "sold_meesho", onMeesho: false, soldAwb: awb, soldOrderNo: l.orderNo, soldAt: Date.now() });
+            if (cref && c && c.status !== "removed") tx.update(cref, { status: "removed", removedAt: Date.now(), removedReason: "sold on Meesho" });
+            return true;
+          });
+          taken.add(d.id);
+          if (!ok) continue;
+          used.push(d.id);
+          use.push({ awb, orderNo: l.orderNo, sku: l.sku, piece: d.id, image: String((d.data() as any).image || "") });
+          break;
+        }
+      }
+    }
+    if (used.length) await ref.update({ readyPieces: used });
+  }
+  return { added, already, use };
+}
+
+async function lookup(data: any) {
+  const awb = cleanAwb(data?.code);
+  const order = cleanOrder(data?.code);
+  if (awb.length < 5) throw new HttpsError("invalid-argument", "Scan or type the AWB or order number");
+  let snap: any = await db().collection("meeshoShipments").doc(awb).get();
+  if (!snap.exists) {
+    const q = await db().collection("meeshoShipments").where("orderNos", "array-contains-any", [...new Set([order, `${order}_1`])]).limit(1).get();
+    snap = q.docs[0];
+  }
+  if (!snap?.exists) return { found: false, code: awb };
+  const s = snap.data() as any;
+  const ret = (await db().collection("meeshoReturns").doc(returnKey(s.awb, s.orderNos)).get()).data() as any;
+  return {
+    found: true, code: s.awb, orderNos: s.orderNos || [], returned: ret ? { at: ret.at } : null,
+    lines: await Promise.all((s.lines as any[]).map(async (l) => ({ ...l, ...(await describe(l.sku)) }))),
+  };
+}
+/** The parcel, not the AWB: a customer return carries a new AWB for the same order. */
+const returnKey = (awb: string, orderNos?: string[]) => (orderNos?.length ? [...orderNos].sort()[0] : awb) || awb;
+
+async function saveReturn(data: any, uid: string) {
+  const awb = cleanAwb(data?.awb);
+  const orderNos: string[] = (Array.isArray(data?.orderNos) ? data.orderNos : []).map(cleanOrder).filter(Boolean);
+  const lines: any[] = (Array.isArray(data?.lines) ? data.lines : []).slice(0, 20);
+  if (!lines.length) throw new HttpsError("invalid-argument", "Nothing to save");
+  // A parcel entered by hand with no AWB or order number can't be told from the next one.
+  const key = awb || orderNos.length ? returnKey(awb, orderNos) : db().collection("meeshoReturns").doc().id;
+
+  type Out = { piece: any; clearance: any | null };
+  const out: Out[] = [];
+  for (const l of lines) {
+    const sku = cleanSku(l?.sku);
+    const qty = Math.max(1, Math.min(50, Math.floor(Number(l?.qty) || 1)));
+    if (!sku) throw new HttpsError("invalid-argument", "A line has no SKU");
+    const good = l?.condition === "good";
+    const d: any = await describe(sku, String(l?.modelId || "") || undefined);
+    const onClearance = good && l?.clearance === true;
+    const price = Math.round(Number(l?.price) || 0);
+    if (onClearance) {
+      if (!d.brand || !d.model) throw new HttpsError("failed-precondition", `${sku}: choose the phone model for Clearance`);
+      if (!d.listing) throw new HttpsError("failed-precondition", `${sku}: ${d.design} has no phone skin listing on the website, so it can't go on Clearance`);
+      if (!(price > 0)) throw new HttpsError("invalid-argument", `${sku}: set a Clearance price`);
+    }
+    if (good && !onClearance && l?.meesho === false) throw new HttpsError("invalid-argument", `${sku}: choose Meesho, Clearance or both`);
+    for (let n = 0; n < qty; n++) {
+      out.push({
+        piece: {
+          sku, design: d.design || "", name: d.name || "", finish: d.finish || "", brand: d.brand || "", model: d.model || "",
+          image: d.image || "", productId: d.listing?.productId || "", awb, orderNo: orderNos[0] || "",
+          status: good ? "ready" : "damaged", meesho: good && l?.meesho !== false, onMeesho: false,
+          scannedAt: Date.now(), scannedBy: uid,
+        },
+        clearance: onClearance ? {
+          status: "available", productId: d.listing.productId, productTitle: d.listing.title, productSlug: d.listing.slug,
+          productImage: d.image, variant: d.listing.variant, sku: d.design, phoneBrand: d.brand, phoneModel: d.model,
+          price, originalPrice: d.listing.price, source: "meesho_return",
+          // Clearance is sold by direct UPI (owner's call, 18 Oct 2026), RTO skins included.
+          personal: true, createdAt: Date.now(), createdBy: uid,
+        } : null,
+      });
+    }
+  }
+  if (out.length > 100) throw new HttpsError("invalid-argument", "Too many pieces in one parcel");
+
+  const batch = db().batch();
+  // create() refuses a second scan of the same parcel, even from two phones at once.
+  batch.create(db().collection("meeshoReturns").doc(key), { awb, orderNos, pieces: out.length, at: Date.now(), by: uid });
+  for (const o of out) {
+    const pref = db().collection("meeshoPieces").doc();
+    if (o.clearance) {
+      const cref = db().collection("clearanceItems").doc();
+      batch.set(cref, { ...o.clearance, meeshoPieceId: pref.id });
+      o.piece.clearanceItemId = cref.id;
+    }
+    batch.set(pref, { ...o.piece, returnKey: key });
+  }
+  try { await batch.commit(); } catch (e: any) {
+    if (e?.code === 6) throw new HttpsError("already-exists", "This parcel was already scanned as a return");
+    throw e;
+  }
+  return { ok: true, good: out.filter((o) => o.piece.status === "ready").length, damaged: out.filter((o) => o.piece.status === "damaged").length, clearance: out.filter((o) => o.clearance).length };
+}
+
+/** Every piece that matters now, with its Clearance state joined in, and what Meesho's count still needs. */
+async function readPieces() {
+  const [live, recent] = await Promise.all([
+    // Ready ones, and any the last uploaded sheet still counts on Meesho.
+    Promise.all([
+      db().collection("meeshoPieces").where("status", "==", "ready").get(),
+      db().collection("meeshoPieces").where("onMeesho", "==", true).get(),
+    ]),
+    db().collection("meeshoPieces").orderBy("scannedAt", "desc").limit(200).get(),
+  ]);
+  const docs = new Map<string, any>();
+  for (const d of [...live[0].docs, ...live[1].docs, ...recent.docs]) docs.set(d.id, d.data());
+  const cids = [...docs.values()].map((p) => p.clearanceItemId).filter(Boolean);
+  const cs = new Map<string, any>();
+  for (let i = 0; i < cids.length; i += 300) {
+    (await db().getAll(...cids.slice(i, i + 300).map((id: string) => db().collection("clearanceItems").doc(id)))).forEach((d) => cs.set(d.id, d.data()));
+  }
+  return [...docs.entries()].map(([id, p]) => {
+    const c = p.clearanceItemId ? cs.get(p.clearanceItemId) : null;
+    const soldHere = p.status === "ready" && c?.status === "sold";
+    const status = soldHere ? "sold_clearance" : p.status;
+    const want = status === "ready" && p.meesho !== false;
+    return {
+      id, sku: p.sku, design: p.design, name: p.name, finish: p.finish, brand: p.brand, model: p.model, image: p.image,
+      awb: p.awb, orderNo: p.orderNo, scannedAt: p.scannedAt, status, meesho: p.meesho !== false, onMeesho: p.onMeesho === true,
+      clearance: c ? { status: c.status, price: c.price, held: c.status === "reserved" && !isBuyable(c) } : null,
+      soldAwb: p.soldAwb || "", want, delta: (want ? 1 : 0) - (p.onMeesho === true ? 1 : 0),
+    };
+  }).sort((a, b) => Number(b.scannedAt) - Number(a.scannedAt));
+}
+
+/** Designs the website has none left of: the stock sheet offers to zero them on Meesho. */
+async function emptyDesigns() {
+  const [cut, roll] = await Promise.all([
+    db().collection("cutoutInventory").where("sheetsAvailable", "<=", 0).get(),
+    db().collection("rollInventory").where("metersAvailable", "<=", ROLL_EMPTY_M).get(),
+  ]);
+  return [...cut.docs.map((d) => String((d.data() as any).cutoutNumber || "")), ...roll.docs.map((d) => String((d.data() as any).rNumber || ""))]
+    .map((c) => c.trim().toUpperCase()).filter((c) => /^[A-Z]{1,2}-\d+$/.test(c)).sort();
+}
+
+/** The last sheet is on Meesho: these pieces are (or are no longer) in its count. */
+async function sheetUploaded(data: any) {
+  const rows: any[] = (Array.isArray(data?.pieces) ? data.pieces : []).slice(0, 450);
+  const batch = db().batch();
+  let n = 0;
+  for (const r of rows) {
+    const id = String(r?.id || "");
+    if (!/^[A-Za-z0-9]{10,40}$/.test(id)) continue;
+    batch.update(db().collection("meeshoPieces").doc(id), { onMeesho: r?.onMeesho === true, sheetAt: Date.now() });
+    n++;
+  }
+  if (n) await batch.commit();
+  return { ok: true, pieces: n };
+}
+
+/** Take a piece out (lost, damaged, sold elsewhere), from Clearance too. */
+async function removePiece(data: any) {
+  const ref = db().collection("meeshoPieces").doc(String(data?.id || "-"));
+  await db().runTransaction(async (tx) => {
+    const p = (await tx.get(ref)).data() as any;
+    if (!p) throw new HttpsError("not-found", "No such piece");
+    if (p.status !== "ready") throw new HttpsError("failed-precondition", "That piece is no longer ready");
+    const cref = p.clearanceItemId ? db().collection("clearanceItems").doc(p.clearanceItemId) : null;
+    const c = cref ? ((await tx.get(cref)).data() as any) : null;
+    if (c && !clearanceFree(c)) throw new HttpsError("failed-precondition", "A Clearance order has this piece");
+    tx.update(ref, { status: "removed", removedAt: Date.now() });
+    if (cref && c && c.status !== "removed") tx.update(cref, { status: "removed", removedAt: Date.now() });
+  });
+  return { ok: true };
+}
+
+/** Finished designs: 0 on the website too. stockHistory.ts sees the change and recounts every listing made from them. */
+async function zeroWebsite(data: any) {
+  const codes = [...new Set<string>((Array.isArray(data?.codes) ? data.codes : []).map((c: any) => String(c).trim().toUpperCase()))].filter((c) => /^[A-Z]{1,2}-\d+$/.test(c)).slice(0, 60);
+  if (!codes.length) throw new HttpsError("invalid-argument", "No design codes given");
+  const done: string[] = [], missing: string[] = [];
+  for (const code of codes) {
+    const c = (await db().collection("cutoutInventory").where("cutoutNumber", "==", code).limit(1).get()).docs[0];
+    const r = c ? null : (await db().collection("rollInventory").where("rNumber", "==", code).limit(1).get()).docs[0];
+    const d = c || r;
+    if (!d) { missing.push(code); continue; }
+    await d.ref.update({ [c ? "sheetsAvailable" : "metersAvailable"]: 0, updatedAt: Date.now() });
+    done.push(code);
+  }
+  return { done, missing };
+}
+
+export const meeshoDesk = onCall(async (data: any, context: any) => {
+  const { uid } = await requireAdmin(context);
+  switch (String(data?.action || "")) {
+    case "state": { const [pieces, set] = await Promise.all([readPieces(), settings()]); return { pieces, settings: set }; }
+    case "importLabels": return importLabels(data, uid);
+    case "lookup": return lookup(data);
+    case "describe": return describe(cleanSku(data?.sku), String(data?.modelId || "") || undefined);
+    case "saveReturn": return saveReturn(data, uid);
+    case "emptyDesigns": return { codes: await emptyDesigns() };
+    case "sheetUploaded": return sheetUploaded(data);
+    case "removePiece": return removePiece(data);
+    case "zeroWebsite": return zeroWebsite(data);
+    case "saveSettings": {
+      const priceMatte = Math.round(Number(data?.priceMatte)), price3d = Math.round(Number(data?.price3d));
+      if (!(priceMatte > 0) || !(price3d > 0)) throw new HttpsError("invalid-argument", "Both prices must be more than 0");
+      await db().doc("settings/meesho").set({ clearanceOn: data?.clearanceOn !== false, priceMatte, price3d, updatedAt: Date.now() }, { merge: true });
+      return settings();
+    }
+    default: throw new HttpsError("invalid-argument", "Unknown action");
+  }
+});

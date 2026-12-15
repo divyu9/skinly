@@ -10,6 +10,10 @@ DirectorySlash Off
 DirectoryIndex index.html
 ErrorDocument 404 /404.html
 
+# Admin > Meesho reads label PDFs with pdf.js, whose worker is an .mjs file: with nosniff below,
+# a browser refuses to run it unless it is served as JavaScript.
+AddType text/javascript .mjs
+
 <IfModule mod_headers.c>
   # Security headers on every response. HSTS keeps browsers on https (not
   # subdomains: mail.goskinly.com and the like are not ours to vouch for);

@@ -33,7 +33,7 @@ import {
   FileText,
   Layout,
   Sparkles,
-  Tags, Tag, WandSparkles, LayoutDashboard, FolderDown,
+  Tags, Tag, WandSparkles, LayoutDashboard, FolderDown, ScanLine,
 } from "lucide-react";
 import { useSidebar } from "./admin-sidebar-context.tsx";
 import { useState, useEffect } from "react";
@@ -125,6 +125,7 @@ export function AdminSidebar() {
         { path: "/backend-skinly/abandoned-carts", label: "Abandoned Carts", icon: ShoppingBag },
         { path: "/backend-skinly/stock-notifications", label: "Stock Alerts", icon: Bell },
         { path: "/backend-skinly/clearance", label: "Clearance Sale", icon: Tag },
+        { path: "/backend-skinly/meesho", label: "Meesho", icon: ScanLine },
       ],
     },
     {
