@@ -64,7 +64,7 @@ const claim = async (queueId: string): Promise<any | null> => {
         // Shown on the message too, so the log says Failed (with Retry) instead of sitting at Pending.
         if (row.messageId) {
           tx.update(db.collection("whatsappMessages").doc(String(row.messageId)), {
-            status: "failed", failureReason: `Tried ${MAX_ATTEMPTS} times without success — press Retry`,
+            status: "failed", failureReason: `Tried ${MAX_ATTEMPTS} times without success — press Retry.${row.failureReason ? ` Last reason: ${row.failureReason}` : ""}`,
           });
         }
         return null;
@@ -183,10 +183,18 @@ const sendOne = async (queueRow: any, opts: { ignoreSwitch?: boolean } = {}): Pr
     buttons = [full.slice(base.length)];
   }
 
-  const r = await sendBackendwala({ to: phone, template, language: String(ucd.language || "en"), params, headerImage, buttons, clientRef: String(messageId) });
+  /*
+   * The key stops a double send when a run dies before saving its result. A
+   * Retry of a message the portal had taken (Meta failed it later) needs a new
+   * key, or the portal returns the old result and sends nothing.
+   */
+  const lastId = String(msg.providerMessageId || "");
+  const idempotencyKey = lastId ? `${messageId}:${lastId.slice(-40)}` : String(messageId);
+  const r = await sendBackendwala({ to: phone, template, language: String(ucd.language || "en"), params, headerImage, buttons, clientRef: String(messageId), idempotencyKey });
   if (!r.ok) {
+    r.reason = explainMetaError(r.reason);
     console.error("backendwala send failed:", { status: r.status, reason: r.reason });
-    // 402 wallet low, 429 / 5xx busy: try again on a later run. Anything else is the message itself and stops.
+    // 402 wallet low, 429 / 5xx busy, Meta's temporary faults: try again on a later run. Anything else is the message itself and stops.
     await queueRef.update({ status: r.retry ? "pending" : "failed", failureReason: r.reason });
     await msgSnap.ref.update({ status: "failed", provider: "backendwala", providerTemplateName: template, failureReason: r.reason, providerResponse: r.text.slice(0, 500) });
     return false;
@@ -296,6 +304,8 @@ export const testWhatsAppTemplate = onCall(async (data: any, context: any) => {
 
 /** Meta's error codes a shop owner actually meets, in plain words. */
 const META_ERRORS: Record<string, string> = {
+  "131000": "A temporary fault on Meta's side, not ours. Press Retry if it isn't sent in 15 minutes.",
+  "131016": "WhatsApp was briefly unavailable. Press Retry if it isn't sent in 15 minutes.",
   "131049": "Meta held this marketing message back (it limits how many marketing messages one person gets). Not a fault on our side; try again in a day or two.",
   "131050": "The customer chose to stop marketing messages from us.",
   "131026": "This number can't receive it (not on WhatsApp, old app, or hasn't accepted the latest WhatsApp terms).",

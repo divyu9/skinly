@@ -21,8 +21,13 @@ export type BwSend = {
   headerImage?: string;
   buttons?: string[];
   clientRef?: string;
+  /** The portal answers a repeat of this key (24h) with the first result instead of sending; default clientRef. */
+  idempotencyKey?: string;
 };
 export type BwResult = { ok: boolean; status: number; id: string; text: string; reason: string; retry: boolean };
+
+/** Meta's own passing faults (the portal relays them as 422): something went wrong, service down, too fast. */
+const META_TEMPORARY = /\b(131000|131016|131056|130429)\b/;
 
 const key = () => process.env.BACKENDWALA_API_KEY || "";
 export const backendwalaReady = () => !!key();
@@ -45,7 +50,7 @@ export async function sendBackendwala(m: BwSend): Promise<BwResult> {
       method: "POST",
       headers: {
         Authorization: `Bearer ${key()}`, "Content-Type": "application/json",
-        ...(m.clientRef ? { "Idempotency-Key": m.clientRef } : {}),
+        ...(m.idempotencyKey || m.clientRef ? { "Idempotency-Key": String(m.idempotencyKey || m.clientRef).slice(0, 100) } : {}),
       },
       body: JSON.stringify(body),
     });
@@ -58,7 +63,7 @@ export async function sendBackendwala(m: BwSend): Promise<BwResult> {
   if (res.ok && j?.id) return { ok: true, status: res.status, id: String(j.id), text, reason: "", retry: false };
   const msg = j?.error?.message || text.slice(0, 200);
   const reason = res.status === 402 ? `Backendwala wallet is low — recharge the portal (${msg})` : `Backendwala ${res.status}: ${msg}`;
-  return { ok: false, status: res.status, id: "", text, reason, retry: res.status === 402 || res.status === 429 || res.status >= 500 };
+  return { ok: false, status: res.status, id: "", text, reason, retry: res.status === 402 || res.status === 429 || res.status >= 500 || META_TEMPORARY.test(msg) };
 }
 
 /** One message's status from the portal, or null when it can't be read. */
