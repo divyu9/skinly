@@ -22,7 +22,7 @@ const qty = (n: number, unit: string) => {
   return unit === "m" ? `${v.toFixed(2)} m` : `${Number(v.toFixed(2))} ${unit === "sheets" ? (v === 1 ? "sheet" : "sheets") : unit}`;
 };
 const day = (t: number) => new Date(t).toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
-const LABEL: Record<string, string> = { restock: "Stocked", created: "First stocked", adjust: "Adjusted", deleted: "Stock record deleted" };
+const LABEL: Record<string, string> = { restock: "Stocked", created: "First stocked", adjust: "Adjusted", meesho: "Sold on Meesho", deleted: "Stock record deleted" };
 
 /**
  * The design's stock history on its product page (functions:

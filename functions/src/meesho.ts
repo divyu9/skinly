@@ -2,6 +2,7 @@ import * as admin from "firebase-admin";
 import { onCall, HttpsError } from "firebase-functions/v1/https";
 import { requireAdmin } from "./auth";
 import { isBuyable } from "./clearance";
+import { materialDemand, syncStockForDesign } from "./materials";
 
 /**
  * Admin › Meesho: which SKU went out in which parcel, and what came back.
@@ -20,18 +21,22 @@ import { isBuyable } from "./clearance";
  * (its label is uploaded), the piece leaves Clearance and the packer is told
  * to send it instead of cutting a new one.
  *
- *   meeshoShipments/{AWB}  { awb, lines: [{ sku, qty, orderNo }], orderNos[], returnAwb?, createdAt }
+ * Any other phone skin in a label is cut from the shelf, so its sheet or roll
+ * comes off the website's stock (settings/meesho.drawStock), as for an order
+ * placed on goskinly.com.
+ *
+ *   meeshoShipments/{AWB}  { awb, lines: [{ sku, qty, orderNo }], orderNos[], returnAwb?, old? (not a new sale), createdAt }
  *   meeshoReturns/{AWB or order no}  one scanned parcel, so it can't be counted twice
  *   meeshoPieces/{id}  { sku, design, finish, brand, model, image, productId, status: ready | sold_meesho |
  *                        damaged | removed, meesho (offer it there), onMeesho (counted in the last sheet
  *                        uploaded), clearanceItemId, awb, orderNo, scannedAt }
- *   settings/meesho    { clearanceOn, priceMatte, price3d }
+ *   settings/meesho    { clearanceOn, priceMatte, price3d, drawStock }
  *
  * All of it is read and written here only; firestore.rules has no rule for
  * these collections, so the client can't reach them.
  */
 
-const DEFAULTS = { clearanceOn: true, priceMatte: 99, price3d: 149 };
+const DEFAULTS = { clearanceOn: true, drawStock: true, priceMatte: 99, price3d: 149 };
 /** Less roll than this (metres) doesn't make a phone skin. */
 const ROLL_EMPTY_M = 0.2;
 
@@ -129,6 +134,7 @@ async function settings() {
   const s = ((await db().doc("settings/meesho").get()).data() || {}) as any;
   return {
     clearanceOn: typeof s.clearanceOn === "boolean" ? s.clearanceOn : DEFAULTS.clearanceOn,
+    drawStock: typeof s.drawStock === "boolean" ? s.drawStock : DEFAULTS.drawStock,
     priceMatte: Number(s.priceMatte) > 0 ? Number(s.priceMatte) : DEFAULTS.priceMatte,
     price3d: Number(s.price3d) > 0 ? Number(s.price3d) : DEFAULTS.price3d,
   };
@@ -159,6 +165,39 @@ async function describe(sku: string, modelId?: string) {
 /** A Clearance piece is free to take off sale: not sold, and no checkout is holding it. */
 const clearanceFree = (c: any) => !c || c.status === "removed" || c.status === "draft" || isBuyable(c);
 
+/**
+ * Skins cut for Meesho orders come off the website's stock. The listings are
+ * recounted once for the whole upload: `_move.synced` tells stockHistory.ts
+ * not to do it again per design, which reads the full catalogue each time.
+ */
+async function drawStock(cut: Array<{ sku: string; qty: number }>) {
+  const byDesign = new Map<string, number>();
+  for (const c of cut) { const p = parseSku(c.sku); if (p) byDesign.set(p.design, (byDesign.get(p.design) || 0) + c.qty); }
+  const items: Array<{ productId: string; variant: string; quantity: number }> = [];
+  const unresolved: string[] = [];
+  for (const [design, quantity] of byDesign) {
+    const l = await listingOf(design, "");
+    if (l) items.push({ productId: l.productId, variant: l.variant, quantity }); else unresolved.push(design);
+  }
+  if (!items.length) return { taken: [], unresolved };
+  const demand = await materialDemand(db(), items);
+  const entries = [...demand.wanted.values()];
+  const taken = entries.length ? await db().runTransaction(async (tx) => {
+    const refs = entries.map((e) => db().collection(e.collection).doc(e.docId));
+    const snaps: any[] = [];
+    for (const ref of refs) snaps.push(await tx.get(ref));
+    return entries.map((e, i) => {
+      const field = e.unit === "sheets" ? "sheetsAvailable" : "metersAvailable";
+      const before = Number(snaps[i].data()?.[field]) || 0;
+      const after = Math.max(0, Number((before - e.amount).toFixed(4)));
+      if (after !== before) tx.update(refs[i], { [field]: after, updatedAt: Date.now(), _move: { id: `meesho-${refs[i].id}-${Date.now()}`, reason: "meesho", synced: true } });
+      return { code: e.code, unit: e.unit, before, after, short: e.amount > before };
+    });
+  }) : [];
+  await syncStockForDesign(db(), taken.filter((t) => t.after !== t.before).map((t) => t.code));
+  return { taken, unresolved: [...unresolved, ...demand.unresolved] };
+}
+
 async function importLabels(data: any, uid: string) {
   const rows: any[] = Array.isArray(data?.labels) ? data.labels.slice(0, 400) : [];
   const recordOnly = data?.recordOnly === true;
@@ -177,10 +216,11 @@ async function importLabels(data: any, uid: string) {
   const use: Array<{ awb: string; orderNo: string; sku: string; piece: string; image: string }> = [];
   const ready = recordOnly || returnAwb ? [] : (await db().collection("meeshoPieces").where("status", "==", "ready").get()).docs;
   const taken = new Set<string>();
+  const cut: Array<{ sku: string; qty: number }> = [];
   for (const [awb, lines] of labels) {
     const ref = db().collection("meeshoShipments").doc(awb);
     try {
-      await ref.create({ awb, lines, orderNos: lines.map((l) => l.orderNo).filter(Boolean), ...(returnAwb ? { returnAwb: true } : {}), createdAt: Date.now(), createdBy: uid });
+      await ref.create({ awb, lines, orderNos: lines.map((l) => l.orderNo).filter(Boolean), ...(returnAwb ? { returnAwb: true } : {}), ...(recordOnly ? { old: true } : {}), createdAt: Date.now(), createdBy: uid });
     } catch (e: any) {
       // Uploaded before (gRPC 6 = already exists): its ready piece was decided then.
       if (e?.code !== 6) throw e;
@@ -190,6 +230,7 @@ async function importLabels(data: any, uid: string) {
     added++;
     const used: string[] = [];
     for (const l of lines) {
+      const had = used.length;
       for (let n = 0; n < l.qty; n++) {
         for (const d of ready) {
           if (taken.has(d.id) || sameKey(String((d.data() as any).sku)) !== sameKey(l.sku)) continue;
@@ -211,10 +252,19 @@ async function importLabels(data: any, uid: string) {
           break;
         }
       }
+      if (l.qty > used.length - had) cut.push({ sku: l.sku, qty: l.qty - (used.length - had) });
     }
     if (used.length) await ref.update({ readyPieces: used });
   }
-  return { added, already, use };
+  // The labels are saved either way: a stock miscount must not make the admin upload them again.
+  let stock: Awaited<ReturnType<typeof drawStock>> | null = null, stockError = "";
+  if (cut.length && !recordOnly && !returnAwb && (await settings()).drawStock) {
+    try { stock = await drawStock(cut); } catch (e: any) {
+      console.error("[meesho] stock draw-down failed", e);
+      stockError = "The labels are saved, but the website's stock was not lowered for them";
+    }
+  }
+  return { added, already, use, stock, stockError };
 }
 
 async function lookup(data: any) {
@@ -310,8 +360,12 @@ async function readPieces() {
     ]),
     db().collection("meeshoPieces").orderBy("scannedAt", "desc").limit(200).get(),
   ]);
+  return joinPieces([...live[0].docs, ...live[1].docs, ...recent.docs]);
+}
+
+async function joinPieces(all: admin.firestore.QueryDocumentSnapshot[]) {
   const docs = new Map<string, any>();
-  for (const d of [...live[0].docs, ...live[1].docs, ...recent.docs]) docs.set(d.id, d.data());
+  for (const d of all) docs.set(d.id, d.data());
   const cids = [...docs.values()].map((p) => p.clearanceItemId).filter(Boolean);
   const cs = new Map<string, any>();
   for (let i = 0; i < cids.length; i += 300) {
@@ -329,6 +383,27 @@ async function readPieces() {
       soldAwb: p.soldAwb || "", want, delta: (want ? 1 : 0) - (p.onMeesho === true ? 1 : 0),
     };
   }).sort((a, b) => Number(b.scannedAt) - Number(a.scannedAt));
+}
+
+/** Every piece scanned in a period (a day, from the page). */
+async function returnsBetween(data: any) {
+  const from = Number(data?.from), to = Number(data?.to);
+  if (!(from > 0) || !(to > from) || to - from > 32 * 86400_000) throw new HttpsError("invalid-argument", "Choose a day, or up to a month");
+  const s = await db().collection("meeshoPieces").where("scannedAt", ">=", from).where("scannedAt", "<", to).limit(2000).get();
+  return { pieces: await joinPieces(s.docs) };
+}
+
+/**
+ * Meesho sales since a moment, from the labels uploaded after it: the page
+ * keeps one inventory file and works out today's count from these, so a fresh
+ * file isn't needed every day.
+ */
+async function salesSince(data: any) {
+  const since = Math.max(Number(data?.since) || 0, Date.now() - 45 * 86400_000);
+  const s = await db().collection("meeshoShipments").where("createdAt", ">", since).limit(5000).get();
+  const sales: Array<{ sku: string; qty: number; at: number }> = [];
+  s.docs.forEach((d) => { const x = d.data() as any; if (!x.returnAwb && !x.old) for (const l of x.lines || []) sales.push({ sku: l.sku, qty: Number(l.qty) || 1, at: Number(x.createdAt) }); });
+  return { sales };
 }
 
 /** Designs the website has none left of: the stock sheet offers to zero them on Meesho. */
@@ -396,14 +471,15 @@ export const meeshoDesk = onCall(async (data: any, context: any) => {
     case "lookup": return lookup(data);
     case "describe": return describe(cleanSku(data?.sku), String(data?.modelId || "") || undefined);
     case "saveReturn": return saveReturn(data, uid);
-    case "emptyDesigns": return { codes: await emptyDesigns() };
+    case "returns": return returnsBetween(data);
+    case "sheetData": { const [codes, sold] = await Promise.all([emptyDesigns(), salesSince(data)]); return { codes, ...sold }; }
     case "sheetUploaded": return sheetUploaded(data);
     case "removePiece": return removePiece(data);
     case "zeroWebsite": return zeroWebsite(data);
     case "saveSettings": {
       const priceMatte = Math.round(Number(data?.priceMatte)), price3d = Math.round(Number(data?.price3d));
       if (!(priceMatte > 0) || !(price3d > 0)) throw new HttpsError("invalid-argument", "Both prices must be more than 0");
-      await db().doc("settings/meesho").set({ clearanceOn: data?.clearanceOn !== false, priceMatte, price3d, updatedAt: Date.now() }, { merge: true });
+      await db().doc("settings/meesho").set({ clearanceOn: data?.clearanceOn !== false, drawStock: data?.drawStock !== false, priceMatte, price3d, updatedAt: Date.now() }, { merge: true });
       return settings();
     }
     default: throw new HttpsError("invalid-argument", "Unknown action");

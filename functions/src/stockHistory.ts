@@ -57,7 +57,8 @@ function ledgerTrigger(collection: "rollInventory" | "cutoutInventory") {
      * (owner, 10 Nov 2026). Orders already recount; doing it again is harmless.
      */
     const code = String(kind === "cutout" ? doc?.cutoutNumber : doc?.rNumber || "").trim().toUpperCase();
-    if (code) {
+    // A Meesho label upload moves many designs at once and recounts them together (meesho.ts).
+    if (code && !move?.synced) {
       try {
         const { syncStockForDesign } = await import("./materials");
         await syncStockForDesign(admin.firestore(), [code]);

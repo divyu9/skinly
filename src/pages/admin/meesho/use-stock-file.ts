@@ -1,0 +1,93 @@
+import { useCallback, useEffect, useState } from "react";
+import { bringUpToDate, planSheet, readStockSheet, writeStockSheet, type Known, type Plan, type Sheet, type SheetPiece } from "./files.ts";
+
+/**
+ * Meesho's inventory file, chosen once and kept in this browser (IndexedDB).
+ * Every later sheet is made from it: counts set by a sheet that was uploaded
+ * are remembered, and sales come off through the labels (salesSince). A new
+ * file is needed only when listings were added, or stock was changed on
+ * Meesho by hand.
+ */
+type Saved = { name: string; blob: Blob; at: number; known: Known };
+/** Downloaded, and waiting for "I uploaded it". */
+export type Pending = { pieces: Array<{ id: string; onMeesho: boolean }>; known: Record<string, number>; at: number };
+const DB = "skinly-meesho", STORE = "kv";
+
+function idb<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open(DB, 1);
+    open.onupgradeneeded = () => open.result.createObjectStore(STORE);
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const tx = open.result.transaction(STORE, mode);
+      const req = run(tx.objectStore(STORE));
+      tx.oncomplete = () => { resolve(req.result as T); open.result.close(); };
+      tx.onerror = tx.onabort = () => { reject(tx.error); open.result.close(); };
+    };
+  });
+}
+const read = <T,>(key: string) => idb<T | undefined>("readonly", (s) => s.get(key));
+const write = (key: string, v: unknown) => idb<void>("readwrite", (s) => (v === null ? s.delete(key) : s.put(v, key)));
+
+type Desk = (action: string, data?: Record<string, unknown>) => Promise<any>;
+
+export function useStockFile(desk: Desk) {
+  const [saved, setSaved] = useState<Saved | null | undefined>(undefined);
+  const [pending, setPending] = useState<Pending | null>(null);
+  useEffect(() => {
+    void Promise.all([read<Saved>("file"), read<Pending>("pending")])
+      .then(([f, p]) => { setSaved(f || null); setPending(p || null); })
+      .catch(() => setSaved(null));
+  }, []);
+
+  /** The file as it stands now, and the designs the website has run out of. */
+  const open = useCallback(async (f?: File): Promise<{ sheet: Sheet; empty: string[] }> => {
+    let s = saved || null;
+    if (f) {
+      await readStockSheet(f); // refused here if it isn't Meesho's
+      s = { name: f.name, blob: f, at: Math.min(Date.now(), f.lastModified || Date.now()), known: {} };
+    }
+    if (!s) throw new Error("Choose Meesho's inventory file first");
+    const times = [s.at, ...Object.values(s.known).map((k) => k.at)];
+    const [sheet, d] = await Promise.all([readStockSheet(new File([s.blob], s.name)), desk("sheetData", { since: Math.min(...times) })]);
+    if (f) { await write("file", s); setSaved(s); }
+    return { sheet: bringUpToDate(sheet, s.at, s.known, d.sales), empty: d.codes };
+  }, [saved, desk]);
+
+  const download = useCallback(async (sheet: Sheet, plan: Plan) => {
+    const url = URL.createObjectURL(await writeStockSheet(sheet, plan));
+    const a = document.createElement("a");
+    a.href = url; a.download = `Meesho-Stock-${new Date().toLocaleDateString("en-CA")}.xlsx`; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    const p: Pending = { pieces: plan.settled, known: Object.fromEntries([...plan.changes.values()].map((c) => [c.row.sku, c.to])), at: Date.now() };
+    await write("pending", p);
+    setPending(p);
+  }, []);
+
+  const uploaded = useCallback(async () => {
+    if (!pending) return;
+    for (let i = 0; i < pending.pieces.length; i += 400) await desk("sheetUploaded", { pieces: pending.pieces.slice(i, i + 400) });
+    if (saved) {
+      const known = { ...saved.known };
+      for (const [sku, stock] of Object.entries(pending.known)) known[sku] = { stock, at: pending.at };
+      const s = { ...saved, known };
+      await write("file", s);
+      setSaved(s);
+    }
+    await write("pending", null);
+    setPending(null);
+  }, [pending, saved, desk]);
+
+  const discard = useCallback(async () => { await write("pending", null); setPending(null); }, []);
+  return { saved, pending, open, download, uploaded, discard };
+}
+export type StockFile = ReturnType<typeof useStockFile>;
+
+const CODE = /^([A-Z]{1,2})-?0*(\d{1,4})$/;
+export const tidyCode = (c: string) => { const m = CODE.exec(c.trim().toUpperCase()); return m ? `${m[1]}-${m[2]}` : null; };
+/** Finished on the website, still for sale on Meesho. */
+export function finishedOnSale(sheet: Sheet, empty: string[]): string[] {
+  const live = new Set(sheet.rows.filter((r) => r.stock > 0).map((r) => r.design));
+  return [...new Set(empty.map((c) => tidyCode(c) || c))].filter((c) => live.has(c));
+}
+export const planAll = (sheet: Sheet, empty: string[], pieces: SheetPiece[]) => planSheet(sheet, pieces, finishedOnSale(sheet, empty), []);

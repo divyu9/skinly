@@ -114,7 +114,11 @@ const codeKey = (c: string) => c.toUpperCase().replace(/^([A-Z]+)-?0*(\d+)$/, "$
 const rowDesign = (sku: string) => { const m = /^(?:[A-Z]{2,4}\d?-)?([A-Z]{1,2})-?0*(\d+)(?:-|$)/i.exec(sku); return m ? `${m[1].toUpperCase()}-${m[2]}` : ""; };
 const pieceKey = (sku: string) => { const p = parseSku(sku); return p ? `${codeKey(p.design)}|${norm(p.device)}` : norm(sku); };
 
-export type SheetRow = { r: number; sku: string; stock: number; design: string };
+export type SheetRow = {
+  r: number; sku: string; stock: number; design: string;
+  /** `stock` is worked out since the file was downloaded, not read from it. */
+  est?: boolean;
+};
 export type Sheet = { name: string; files: Record<string, Uint8Array>; path: string; xml: string; rows: SheetRow[] };
 
 const unescapeXml = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'")
@@ -204,12 +208,32 @@ export function planSheet(sheet: Sheet, pieces: SheetPiece[], zero: string[], se
     // Nord CE 5G listings carry the wrong photo (Nov 2026): they are never restocked.
     else if (row.design && sets.has(row.design) && !/Nord-CE-5G$/i.test(row.sku)) to = sets.get(row.design)! + keep;
     else if (delta.get(row.r)) to = Math.max(0, row.stock + delta.get(row.r)!);
-    if (to === null || to === row.stock) continue;
+    // A worked-out count may be off by one, so its number is written even when it looks the same.
+    if (to === null || (to === row.stock && !row.est)) continue;
     if (row.design && zeros.has(row.design)) plan.zeroed++;
     else if (row.design && sets.has(row.design)) plan.restocked++;
     plan.changes.set(row.r, { row, to });
   }
   return plan;
+}
+
+export type Known = Record<string, { stock: number; at: number }>;
+/**
+ * The saved file brought up to now: a listing's count is what the last sheet
+ * uploaded set it to, else what the file says, less what has sold since.
+ */
+export function bringUpToDate(sheet: Sheet, fileAt: number, known: Known, sales: Array<{ sku: string; qty: number; at: number }>): Sheet {
+  const sold = new Map<string, Array<{ qty: number; at: number }>>();
+  for (const s of sales) { const k = pieceKey(s.sku); sold.set(k, [...(sold.get(k) || []), s]); }
+  return {
+    ...sheet,
+    rows: sheet.rows.map((row) => {
+      const k = known[row.sku];
+      const at = k ? k.at : fileAt;
+      const gone = sold.size ? (sold.get(pieceKey(row.sku)) || []).filter((s) => s.at > at).reduce((n, s) => n + s.qty, 0) : 0;
+      return k || gone ? { ...row, stock: Math.max(0, (k ? k.stock : row.stock) - gone), est: true } : row;
+    }),
+  };
 }
 
 /** The same file, with only column K changed: the plan's numbers in, anything typed there before out. */
