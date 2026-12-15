@@ -671,7 +671,7 @@ export function MeeshoDesk() {
             <TabsTrigger value="settings">Settings</TabsTrigger>
           </TabsList>
           {/* Stays alive behind the other tabs: a paired phone may be scanning. */}
-          <TabsContent value="scan" forceMount className="data-[state=inactive]:hidden"><ScanReturn request={request} settings={state.settings} index={index} shelf={shelf} onLink={link} onSave={save} refused={refused} /></TabsContent>
+          <TabsContent value="scan" forceMount className="data-[state=inactive]:hidden"><ScanReturn request={request} settings={state.settings} index={index} shelf={shelf} onLink={link} onSave={save} refused={refused} file={file} /></TabsContent>
           <TabsContent value="returns"><Returns index={index} settings={state.settings} marks={marks} onMark={mark} onSave={save} saving={queue.waiting} pieces={state.pieces} file={file} shelf={shelf} onLink={link} refresh={refresh} onHere={(awb) => { setRequest({ awb, n: Date.now() }); setTab("scan"); window.scrollTo(0, 0); }} onChanged={load} /></TabsContent>
           <TabsContent value="labels"><Labels shelf={shelf} onLink={link} onSaved={() => { load(); void index.refresh().catch(() => {}); }} /></TabsContent>
           <TabsContent value="pieces"><Pieces pieces={state.pieces} onChanged={load} /></TabsContent>

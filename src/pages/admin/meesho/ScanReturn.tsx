@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import QRCode from "qrcode";
-import { CameraIcon, CheckCircle2Icon, LoaderIcon, SmartphoneIcon, TriangleAlertIcon } from "lucide-react";
+import { CameraIcon, CheckCircle2Icon, LoaderIcon, PlusIcon, SmartphoneIcon, TriangleAlertIcon } from "lucide-react";
 import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
 import { Checkbox } from "@/components/ui/checkbox.tsx";
@@ -15,7 +15,8 @@ import { Scanner } from "./Scanner.tsx";
 import { useRemoteHost, type Scan } from "./remote.ts";
 import type { Shelf } from "./use-design-stock.ts";
 import { returnKey, type Known, type ScanIndex } from "./scan-index.ts";
-import { tidyCode } from "./use-stock-file.ts";
+import { tidyCode, type StockFile } from "./use-stock-file.ts";
+import { SkuPicker } from "./SkuPicker.tsx";
 import type { Failed, Job } from "./save-queue.ts";
 
 export type OnSave = (label: string, payload: Job["payload"], count: { good: number; damaged: number }) => void;
@@ -36,7 +37,7 @@ const canClear = (l: Line) => l.known && !!l.listing && !!l.brand && !!l.model;
 const skuOf = (l: Line) => (l.qty > 1 ? `${l.sku} × ${l.qty}` : l.sku);
 const nameOf = (l?: Line) => (l ? [l.name, [l.brand, l.model].filter(Boolean).join(" ")].filter(Boolean).join(" · ") : "");
 
-export function ScanReturn({ request, settings, index, shelf, onLink, onSave, refused }: { refused: Failed | null; request: { awb: string; n: number } | null; settings: Prices; index: ScanIndex; shelf: Shelf; onLink: (l: Links) => Promise<void>; onSave: OnSave }) {
+export function ScanReturn({ request, settings, index, shelf, onLink, onSave, refused, file }: { file: StockFile; refused: Failed | null; request: { awb: string; n: number } | null; settings: Prices; index: ScanIndex; shelf: Shelf; onLink: (l: Links) => Promise<void>; onSave: OnSave }) {
   const { clearanceOn } = settings;
   const [code, setCode] = useState("");
   const [camera, setCamera] = useState(false);
@@ -44,7 +45,7 @@ export function ScanReturn({ request, settings, index, shelf, onLink, onSave, re
   const [parcel, setParcel] = useState<Parcel | null>(null);
   const [lines, setLines] = useState<Line[]>([]);
   const [missing, setMissing] = useState("");
-  const [sku, setSku] = useState("");
+  const [byHand, setByHand] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState<{ skus: string[]; good: number; damaged: number; clearance: number } | null>(null);
   // Input takes no ref, so the form does: a USB scanner types into whatever has the focus.
@@ -60,7 +61,7 @@ export function ScanReturn({ request, settings, index, shelf, onLink, onSave, re
     const base = { ...l, qty: Number(l.qty) || 1, condition: "" as const, meesho: true, price: String(l.clearancePrice || ""), clearance: false };
     return { ...base, clearance: clearanceOn && canClear(base) };
   }, [clearanceOn]);
-  const clear = () => { setParcel(null); setLines([]); setMissing(""); setSku(""); setCode(""); setError(""); };
+  const clear = () => { setParcel(null); setLines([]); setMissing(""); setByHand(false); setCode(""); setError(""); };
   const focus = () => { if (!isTouch()) setTimeout(() => form.current?.querySelector("input")?.focus(), 50); };
   const cancel = () => { clear(); focus(); };
   const bad = (text: string) => { signal("bad"); setError(text); };
@@ -101,7 +102,7 @@ export function ScanReturn({ request, settings, index, shelf, onLink, onSave, re
       const r = await desk("lookup", { code: c });
       if (!r.found) {
         signal("bad"); setMissing(r.code);
-        if (fromPhone) host.answer({ code: c, state: "missing", skus: [], name: "", text: "Type the SKU on the computer, or scan the barcode again." });
+        if (fromPhone) host.answer({ code: c, state: "missing", skus: [], name: "", text: "On the computer, choose what is in it. Or scan the barcode again." });
         return;
       }
       if (!r.returned) index.mark(returnKey(r.code, r.orderNos), null); // undone on another device
@@ -168,12 +169,13 @@ export function ScanReturn({ request, settings, index, shelf, onLink, onSave, re
     try { patch(i, { ...toLine({ ...(await desk("describe", { sku: l.sku, modelId })), qty: l.qty }), condition: l.condition, meesho: l.meesho }); }
     catch (e: any) { bad(e?.message || "Something went wrong"); } finally { lock(false); }
   };
-  const addBySku = async () => {
-    if (!sku.trim() || working.current) return;
+  /** A piece named by its listing: a parcel whose label isn't here, or (no AWB) one that never got a label. */
+  const addBySku = async (sku: string, awb: string) => {
+    if (working.current) return;
     lock(true); setError("");
     try {
       const l = toLine({ qty: 1, ...(await desk("describe", { sku })) });
-      setParcel({ awb: missing, orderNos: [], returnedAt: null }); setLines([l]); setMissing("");
+      setParcel({ awb, orderNos: [], returnedAt: null }); setLines([l]); setMissing(""); setByHand(false); setSaved(null);
     } catch (e: any) { bad(e?.message || "Something went wrong"); } finally { lock(false); }
   };
 
@@ -221,7 +223,7 @@ export function ScanReturn({ request, settings, index, shelf, onLink, onSave, re
         )}
         {open && lines.length > 0 && (
           <div role="status" className="rounded-xl border-4 border-[#1b7462] bg-[#1b7462]/10 p-4">
-            <p className="flex items-center gap-2 font-bold"><CheckCircle2Icon className="size-5 shrink-0 text-[#1b7462]" /> Scanned <span className="break-all font-mono text-sm">{parcel.awb}</span></p>
+            <p className="flex items-center gap-2 font-bold"><CheckCircle2Icon className="size-5 shrink-0 text-[#1b7462]" /> {parcel.awb ? <>Scanned <span className="break-all font-mono text-sm">{parcel.awb}</span></> : "Piece with no label"}</p>
             {lines.map((l, i) => <p key={i} className="mt-1 break-all font-mono text-2xl font-bold leading-tight">{skuOf(l)}</p>)}
             {aboutReturn(parcel.ret) && <p className={`mt-2 text-sm font-semibold ${parcel.ret?.type === "customer" ? "text-red-700" : ""}`}>{aboutReturn(parcel.ret)}</p>}
           </div>
@@ -229,12 +231,9 @@ export function ScanReturn({ request, settings, index, shelf, onLink, onSave, re
         {(error || missing || parcel?.returnedAt) && (
           <div role="alert" className="space-y-3 rounded-xl bg-red-600 p-4 text-white">
             <p className="flex items-center gap-2 text-xl font-bold"><TriangleAlertIcon className="size-7 shrink-0" /> {error ? "Not done" : missing ? "Not in the labels" : parcel?.how ? `Marked as ${GONE[parcel.how] || parcel.how}` : "Already scanned"}</p>
-            <p className="break-words">{error || (missing ? `${missing} is not in the uploaded labels. Scan the AWB barcode again, or type the SKU printed under Product Details.` : parcel!.how ? `This parcel is marked as ${GONE[parcel!.how] || parcel!.how}. If it is still here, press Undo next to it in Returns (done), then scan it.` : `This parcel was scanned on ${when(parcel!.returnedAt!)}. It is not counted again.`)}</p>
+            <p className="break-words">{error || (missing ? `${missing} is not in the uploaded labels. Choose what is in it below (its label has the SKU), or scan the barcode again.` : parcel!.how ? `This parcel is marked as ${GONE[parcel!.how] || parcel!.how}. If it is still here, press Undo next to it in Returns (done), then scan it.` : `This parcel was scanned on ${when(parcel!.returnedAt!)}. It is not counted again.`)}</p>
             {missing && (
-              <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void addBySku(); }}>
-                <Input value={sku} onChange={(e) => setSku(e.target.value)} placeholder="GS5-M-76-Motorola-Edge-50-Fusion" autoCapitalize="characters" autoCorrect="off" spellCheck={false} className="h-12 bg-white font-mono text-black" aria-label="SKU on the label" />
-                <Button type="submit" variant="outline" className="h-12 bg-white text-black" disabled={busy || !sku.trim()}>Use SKU</Button>
-              </form>
+              <SkuPicker file={file} shelf={shelf} busy={busy} onPick={(x) => void addBySku(x, missing)} />
             )}
             {!open && <Button variant="outline" className="h-12 w-full bg-white text-base font-semibold text-red-700" onClick={cancel}>Scan again</Button>}
           </div>
@@ -253,6 +252,13 @@ export function ScanReturn({ request, settings, index, shelf, onLink, onSave, re
               <Button type="submit" className="h-12" disabled={busy || !code.trim()}>{busy ? <LoaderIcon className="size-4 animate-spin" /> : "Find"}</Button>
               <Button type="button" variant="outline" className="hidden h-12 md:inline-flex" onClick={() => { arm(); setCamera(true); }} aria-label="Scan with this device's camera"><CameraIcon className="size-5" /></Button>
             </form>
+            {byHand ? (
+              <div className="space-y-3 rounded-xl border-2 p-4">
+                <div><p className="font-bold">Add a piece with no label</p><p className="text-sm text-muted-foreground">For one you cut, but the order was cancelled before its label came. Choose its design and phone, then Sellable.</p></div>
+                <SkuPicker file={file} shelf={shelf} busy={busy} onPick={(x) => void addBySku(x, "")} />
+                <Button type="button" variant="ghost" className="h-11" onClick={() => setByHand(false)}>Cancel</Button>
+              </div>
+            ) : <Button type="button" variant="outline" className="h-12 w-full" onClick={() => { arm(); remoteCode.current = ""; setByHand(true); }}><PlusIcon className="mr-2 size-4" /> Add a piece with no label</Button>}
           </>
         ))}
 

@@ -96,8 +96,10 @@ export function useStockFile(desk: Desk, link: (l: Links) => Promise<void>) {
 
   /** Meesho's product name for each SKU, from the saved file (none on a device without it). */
   const productNames = useCallback(async () => (saved ? new Map((await parse(saved)).rows.map((r) => [r.sku, r.name])) : new Map<string, string>()), [saved]);
+  /** Every Meesho listing in the saved file, with number-only SKUs read through their links. */
+  const rows = useCallback(async () => (saved ? bringUpToDate(await parse(saved), saved.at, {}, []).rows : []), [saved]);
   const discard = useCallback(async () => { await write("pending", null); setPending(null); }, []);
-  return { saved, pending, ask, open, download, uploaded, discard, productNames };
+  return { saved, pending, ask, open, download, uploaded, discard, productNames, rows };
 }
 export type StockFile = ReturnType<typeof useStockFile>;
 

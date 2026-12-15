@@ -135,7 +135,7 @@ export function parseSku(sku: string): { design: string; device: string } | null
 const codeKey = (c: string) => c.toUpperCase().replace(/^([A-Z]+)-?0*(\d+)$/, "$1-$2");
 /** The design a listing is made from, MacBook lids (GSMB-R-73-…) included. Anchored, so Galaxy "M-16" is never design M-16. */
 export const rowDesign = (sku: string) => { if (isNumber(sku)) return codeKey(parseSku(sku)?.design || ""); const m = /^(?:[A-Z]{2,4}\d?-)?([A-Z]{1,2})-?0*(\d+)(?:-|$)/i.exec(sku); return m ? `${m[1].toUpperCase()}-${m[2]}` : ""; };
-const pieceKey = (sku: string) => { const p = parseSku(sku); return p && p.device !== "?" ? `${codeKey(p.design)}|${norm(p.device)}` : norm(sku); };
+export const pieceKey = (sku: string) => { const p = parseSku(sku); return p && p.device !== "?" ? `${codeKey(p.design)}|${norm(p.device)}` : norm(sku); };
 
 export type SheetRow = {
   r: number; sku: string; stock: number; design: string; name: string;
@@ -192,7 +192,7 @@ export function readName(name: string): { title: string; device: string } {
   return m ? { title: `${m[1] ? "3D " : ""}${m[3]}`.trim(), device: (m[2] || "").trim() } : { title: name.trim(), device: "" };
 }
 /** What buyers read on Meesho for a design: its product names, without the phone. The commonest comes first. */
-export function meeshoNames(sheet: Sheet): Map<string, string> {
+export function meeshoNames(sheet: Pick<Sheet, "rows">): Map<string, string> {
   const seen = new Map<string, Map<string, number>>();
   for (const row of sheet.rows) {
     if (!row.design || !row.name) continue;
