@@ -191,6 +191,24 @@ export function readName(name: string): { title: string; device: string } {
   const m = /^(3D\s+)?Mobile Back Skin(?:\s+for\s+(.+?))?\s+[–-]\s+(.+?)(?:\s+Phone Skin)?$/i.exec(name.trim());
   return m ? { title: `${m[1] ? "3D " : ""}${m[3]}`.trim(), device: (m[2] || "").trim() } : { title: name.trim(), device: "" };
 }
+/** What buyers read on Meesho for a design: its product names, without the phone. The commonest comes first. */
+export function meeshoNames(sheet: Sheet): Map<string, string> {
+  const seen = new Map<string, Map<string, number>>();
+  for (const row of sheet.rows) {
+    if (!row.design || !row.name) continue;
+    const t = readName(row.name).title.replace(/\s+(Lid\s+)?(Back\s+)?Skin\s+(for|Compatible with)\s.*$/i, "").replace(/^3D\s+/i, "");
+    const m = seen.get(row.design) || new Map<string, number>();
+    m.set(t, (m.get(t) || 0) + 1);
+    seen.set(row.design, m);
+  }
+  return new Map([...seen].map(([d, m]) => [d, [...m].sort((a, b) => b[1] - a[1])[0][0]]));
+}
+/** The phone or laptop of one listing, for a list under its design. */
+export function listingDevice(row: SheetRow): string {
+  const p = parseSku(row.sku);
+  if (p && p.device !== "?") return p.device.replace(/-/g, " ").replace(/^(\S+(?: Plus)?) \1 /i, "$1 ");
+  return /Compatible with\s+(.+?)(?:\s+-\s+(?:Matte|3D.*))?$/i.exec(row.name)?.[1] || readName(row.name).device || row.name || row.sku;
+}
 export type Unknown = { title: string; skus: Array<{ sku: string; device: string }> };
 
 /**
@@ -261,7 +279,11 @@ export function compareStock(sheet: Sheet, has: (design: string) => boolean) {
 }
 
 export type SheetPiece = { id: string; sku: string; want: boolean; delta: number };
+/** Why a listing is in the sheet, one entry per listing (per piece for returns and sales). */
+export type Why = "added" | "removed" | "zeroed" | "refilled" | "restocked";
+export type PlanItem = { row: SheetRow; to: number };
 export type Plan = {
+  items: Record<Why, PlanItem[]>;
   changes: Map<number, { row: SheetRow; to: number }>;
   /** Pieces this sheet settles, and whether Meesho's count then holds them. */
   settled: Array<{ id: string; onMeesho: boolean }>;
@@ -285,7 +307,8 @@ export function planSheet(sheet: Sheet, pieces: SheetPiece[], zero: string[], se
     const k = pieceKey(row.sku);
     if (!loose.has(k)) loose.set(k, row);
   }
-  const plan: Plan = { changes: new Map(), settled: [], notFound: [], added: 0, removed: 0, zeroed: 0, restocked: 0, refilled: 0 };
+  const plan: Plan = { items: { added: [], removed: [], zeroed: [], refilled: [], restocked: [] }, changes: new Map(), settled: [], notFound: [], added: 0, removed: 0, zeroed: 0, restocked: 0, refilled: 0 };
+  const moved: Array<{ why: "added" | "removed"; row: SheetRow }> = [];
   const delta = new Map<number, number>(), ready = new Map<number, number>();
   for (const p of pieces) {
     if (!p.want && !p.delta) continue;
@@ -296,6 +319,7 @@ export function planSheet(sheet: Sheet, pieces: SheetPiece[], zero: string[], se
       delta.set(row.r, (delta.get(row.r) || 0) + p.delta);
       plan.settled.push({ id: p.id, onMeesho: p.want });
       if (p.delta > 0) plan.added++; else plan.removed++;
+      moved.push({ why: p.delta > 0 ? "added" : "removed", row });
     }
   }
   const zeros = new Set(zero.map(codeKey)), sets = new Map(set.map((s) => [codeKey(s.code), s.qty]));
@@ -314,11 +338,11 @@ export function planSheet(sheet: Sheet, pieces: SheetPiece[], zero: string[], se
     else if (row.stock === 0 && refill.has(row.design) && canRefill(row.sku)) to = 1;
     // A worked-out count may be off by one, so its number is written even when it looks the same.
     if (to === null || (to === row.stock && !row.est)) continue;
-    if (row.design && zeros.has(row.design)) plan.zeroed++;
-    else if (row.design && sets.has(row.design)) plan.restocked++;
-    else if (row.stock === 0 && !delta.get(row.r)) plan.refilled++;
+    const why: Why | null = row.design && zeros.has(row.design) ? "zeroed" : row.design && sets.has(row.design) ? "restocked" : row.stock === 0 && !delta.get(row.r) ? "refilled" : null;
+    if (why) { plan.items[why].push({ row, to }); if (why === "zeroed") plan.zeroed++; else if (why === "restocked") plan.restocked++; else plan.refilled++; }
     plan.changes.set(row.r, { row, to });
   }
+  for (const m of moved) plan.items[m.why].push({ row: m.row, to: plan.changes.get(m.row.r)?.to ?? m.row.stock });
   return plan;
 }
 

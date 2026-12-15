@@ -14,12 +14,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs.t
 import { loadCatalogue } from "@/lib/catalogue.ts";
 import { searchRows } from "@/lib/search-match";
 import { desk, DropZone, fail, lastSeen, Photo, when } from "./common.tsx";
-import { compareStock, isLinked, linkByName, planSheet, readLabelPdf, readName, readReturnsCsv, setLinks, type Label, type Links, type Plan, type Sheet, type Unknown } from "./files.ts";
+import { compareStock, isLinked, linkByName, meeshoNames, planSheet, readLabelPdf, readName, readReturnsCsv, setLinks, type Label, type Links, type Plan, type Sheet, type Unknown } from "./files.ts";
 import { finishedOnSale, planAll, tidyCode, useStockFile, type StockFile } from "./use-stock-file.ts";
 import { useDesignStock, type Shelf } from "./use-design-stock.ts";
 import { LinkSku } from "./LinkSku.tsx";
 import { Expected } from "./Expected.tsx";
 import { PackingList } from "./PackingList.tsx";
+import { DesignNames, NamesKey, PlanList } from "./PlanList.tsx";
 import { ScanReturn } from "./ScanReturn.tsx";
 
 /**
@@ -180,24 +181,6 @@ function Pieces({ pieces, onChanged }: { pieces: Piece[]; onChanged: () => void 
 
 // ── Stock sheet ─────────────────────────────────────────────────────────────
 
-/** Shared by Returns and Stock sheet: what the sheet will change, and the two steps after it. */
-function PlanList({ plan }: { plan: Plan }) {
-  return (
-    <>
-      <ul className="space-y-1 text-sm">
-        <li><b>{plan.added}</b> returned {plan.added === 1 ? "piece" : "pieces"} added</li>
-        <li><b>{plan.removed}</b> sold or removed {plan.removed === 1 ? "piece" : "pieces"} taken off</li>
-        <li><b>{plan.zeroed.toLocaleString("en-IN")}</b> listings of finished designs lowered</li>
-        {plan.refilled > 0 && <li><b>{plan.refilled.toLocaleString("en-IN")}</b> sold-out {plan.refilled === 1 ? "phone" : "phones"} back to 1, because the website still has the design</li>}
-        {plan.restocked > 0 && <li><b>{plan.restocked.toLocaleString("en-IN")}</b> listings of restocked designs set</li>}
-      </ul>
-      {plan.notFound.length > 0 && (
-        <div className="text-sm text-amber-800"><p className="font-medium">Not in the inventory file, so not changed. Choose a new file if these are new listings:</p>{plan.notFound.map((p) => <p key={p.id} className="break-all font-mono text-xs">{p.sku}</p>)}</div>
-      )}
-    </>
-  );
-}
-
 function UploadedBox({ file, onChanged }: { file: StockFile; onChanged: () => void }) {
   const [busy, setBusy] = useState(false);
   if (!file.pending) return null;
@@ -252,8 +235,7 @@ function Returns({ pieces, file, shelf, onLink, refresh, onChanged }: { pieces: 
   const [day, setDay] = useState(() => dayStart(new Date()));
   const [rows, setRows] = useState<Piece[] | null>(null);
   const [busy, setBusy] = useState(false);
-  const [plan, setPlan] = useState<Plan | null>(null);
-  const [zeroed, setZeroed] = useState<string[]>([]);
+  const [made, setMade] = useState<{ plan: Plan; sheet: Sheet } | null>(null);
   const move = (n: number) => setDay((d) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n));
   const today = isoDay(day) === isoDay(new Date());
 
@@ -275,7 +257,7 @@ function Returns({ pieces, file, shelf, onLink, refresh, onChanged }: { pieces: 
       // Never from the copy shown at opening: a phone may have added a return since.
       const [{ sheet, empty }, now] = await Promise.all([file.open(f), refresh()]);
       const p = planAll(sheet, empty, now.pieces, compareStock(sheet, (d) => !!shelf.byKey.get(d)?.has).refill);
-      setPlan(p); setZeroed(finishedOnSale(sheet, empty));
+      setMade({ plan: p, sheet });
       if (!p.changes.size && !p.settled.length) { toast.info("Meesho's stock is already right. Nothing to upload."); return; }
       await file.download(sheet, p);
       toast.success("Sheet downloaded. Upload it on Meesho.");
@@ -290,12 +272,11 @@ function Returns({ pieces, file, shelf, onLink, refresh, onChanged }: { pieces: 
         <CardHeader><CardTitle>Meesho stock update</CardTitle></CardHeader>
         <CardContent className="space-y-4">
           <p className="text-sm text-muted-foreground">{waiting ? `${waiting} ${waiting === 1 ? "change is" : "changes are"} waiting, from every day so far.` : "No returned pieces are waiting."} In the same sheet, designs finished on the website go to 0, and phones that sold out go back to 1 while the website has the design.</p>
-          {file.pending ? <UploadedBox file={file} onChanged={() => { setPlan(null); onChanged(); }} />
+          {file.pending ? <UploadedBox file={file} onChanged={() => { setMade(null); onChanged(); }} />
             : file.saved ? <Button className="h-12 w-full sm:w-auto" disabled={busy} onClick={() => void make()}>{busy ? <LoaderIcon className="mr-2 size-4 animate-spin" /> : <DownloadIcon className="mr-2 size-4" />} Download Meesho stock sheet</Button>
               : file.saved === null ? <FilePicker file={file} busy={busy} onPick={(f) => void make(f)} /> : null}
           <AskSkus file={file} shelf={shelf} onLink={onLink} />
-          {plan && <PlanList plan={plan} />}
-          {plan && zeroed.length > 0 && <p className="text-sm">Finished on the website, so set to 0: <span className="font-mono">{zeroed.join(", ")}</span></p>}
+          {made && <PlanList plan={made.plan} sheet={made.sheet} shelf={shelf} />}
         </CardContent>
       </Card>
 
@@ -376,6 +357,7 @@ function StockSheet({ pieces, fresh, file, shelf, onLink, linked, onChanged }: {
   const typedCodes = useMemo(() => typed.filter((c): c is string => !!c), [typed]);
   const setCodes = useMemo(() => sets.filter((s): s is { code: string; qty: number } => !!s), [sets]);
 
+  const names = useMemo(() => (data ? meeshoNames(data.sheet) : null), [data]);
   const offers = useMemo(() => (data ? finishedOnSale(data.sheet, data.empty) : []), [data]);
   const plan = useMemo(() => {
     if (!data || !shelf.list) return null;
@@ -428,10 +410,11 @@ function StockSheet({ pieces, fresh, file, shelf, onLink, linked, onChanged }: {
         {offers.length > 0 && (
           <div className="space-y-2">
             <p className="text-sm font-medium">Finished on the website but still on sale on Meesho. Ticked ones go to 0.</p>
-            <div className="flex flex-wrap gap-x-4 gap-y-2">
+            <NamesKey />
+            <div className="space-y-1">
               {offers.map((c) => (
-                <label key={c} className="flex items-center gap-1.5 font-mono text-sm">
-                  <Checkbox checked={!skip.has(c)} onCheckedChange={(v) => setSkip((s) => { const n = new Set(s); if (v === true) n.delete(c); else n.add(c); return n; })} /> {c}
+                <label key={c} className="flex min-h-9 items-center gap-2">
+                  <Checkbox checked={!skip.has(c)} onCheckedChange={(v) => setSkip((s) => { const n = new Set(s); if (v === true) n.delete(c); else n.add(c); return n; })} /> <DesignNames design={c} meesho={names?.get(c)} skinly={shelf.byKey.get(c)?.name} />
                 </label>
               ))}
             </div>
@@ -440,7 +423,7 @@ function StockSheet({ pieces, fresh, file, shelf, onLink, linked, onChanged }: {
 
         {plan && !file.pending && (
           <div className="space-y-3 rounded-xl border-2 p-4">
-            <PlanList plan={plan} />
+            {data && <PlanList plan={plan} sheet={data.sheet} shelf={shelf} />}
             <Button className="h-11" disabled={busy || wrong || !fresh || (!plan.changes.size && !plan.settled.length)} onClick={() => void download()}><DownloadIcon className="mr-2 size-4" /> Download sheet</Button>
           </div>
         )}
