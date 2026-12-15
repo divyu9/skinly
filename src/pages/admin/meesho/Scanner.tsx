@@ -22,7 +22,6 @@ export function Scanner({ onCode, onClose }: { onCode: (code: string) => void; o
       const code = raw.trim().toUpperCase();
       if (!alive || !/^[A-Z0-9_-]{8,40}$/.test(code) || (code.match(/\d/g) || []).length < 6) return;
       alive = false;
-      navigator.vibrate?.(80);
       done.current(code);
     };
     void (async () => {

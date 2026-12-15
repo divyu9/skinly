@@ -90,4 +90,4 @@ export function finishedOnSale(sheet: Sheet, empty: string[]): string[] {
   const live = new Set(sheet.rows.filter((r) => r.stock > 0).map((r) => r.design));
   return [...new Set(empty.map((c) => tidyCode(c) || c))].filter((c) => live.has(c));
 }
-export const planAll = (sheet: Sheet, empty: string[], pieces: SheetPiece[]) => planSheet(sheet, pieces, finishedOnSale(sheet, empty), []);
+export const planAll = (sheet: Sheet, empty: string[], pieces: SheetPiece[], refill: Set<string>) => planSheet(sheet, pieces, finishedOnSale(sheet, empty), [], refill);

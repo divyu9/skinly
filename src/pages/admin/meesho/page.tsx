@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { CameraIcon, ChevronLeftIcon, ChevronRightIcon, DownloadIcon, ImageOffIcon, LoaderIcon, ScanLineIcon, TrashIcon, UploadIcon } from "lucide-react";
+import { CameraIcon, CheckCircle2Icon, ChevronLeftIcon, ChevronRightIcon, DownloadIcon, ImageOffIcon, LoaderIcon, ScanLineIcon, TrashIcon, UploadIcon } from "lucide-react";
 import { Authenticated, AuthLoading, Unauthenticated } from "@/lib/firebase-hooks";
 import { AdminLayout } from "@/components/admin-layout.tsx";
 import { SignInButton } from "@/components/ui/signin.tsx";
@@ -12,8 +12,12 @@ import { Checkbox } from "@/components/ui/checkbox.tsx";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card.tsx";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs.tsx";
 import { sizedImage } from "@/lib/image-cdn";
-import { planSheet, readLabelPdf, readReturnsCsv, type Label, type Plan, type Sheet } from "./files.ts";
+import { compareStock, planSheet, readLabelPdf, readReturnsCsv, type Label, type Plan, type Sheet } from "./files.ts";
 import { finishedOnSale, planAll, tidyCode, useStockFile, type StockFile } from "./use-stock-file.ts";
+import { useDesignStock, type Shelf } from "./use-design-stock.ts";
+import { arm, beep } from "./beep.ts";
+import { loadCatalogue } from "@/lib/catalogue.ts";
+import { searchRows } from "@/lib/search-match";
 import { Scanner } from "./Scanner.tsx";
 
 /**
@@ -59,6 +63,9 @@ function ScanReturn({ settings, onSaved }: { settings: Settings; onSaved: () => 
   const [lines, setLines] = useState<Line[]>([]);
   const [missing, setMissing] = useState("");
   const [sku, setSku] = useState("");
+  const [saved, setSaved] = useState<{ skus: string[]; good: number; damaged: number; clearance: number } | null>(null);
+  // Scanning with the phone: the camera opens again for the next parcel.
+  const byCamera = useRef(false);
   // Input takes no ref, so the form does: a USB scanner types into whatever has the focus.
   const form = useRef<HTMLFormElement>(null);
 
@@ -67,18 +74,19 @@ function ScanReturn({ settings, onSaved }: { settings: Settings; onSaved: () => 
     return { ...base, clearance: settings.clearanceOn && canClear(base) };
   }, [settings.clearanceOn]);
 
-  const reset = () => { setParcel(null); setLines([]); setMissing(""); setSku(""); setCode(""); setTimeout(() => form.current?.querySelector("input")?.focus(), 50); };
+  const reset = () => { setParcel(null); setLines([]); setMissing(""); setSku(""); setCode(""); if (byCamera.current) setCamera(true); else setTimeout(() => form.current?.querySelector("input")?.focus(), 50); };
 
   const find = async (raw: string) => {
     const c = raw.trim();
     if (!c || busy) return;
-    setCamera(false); setBusy(true); setParcel(null); setLines([]); setMissing(""); setCode(c);
+    setCamera(false); setSaved(null); setBusy(true); setParcel(null); setLines([]); setMissing(""); setCode(c);
     try {
       const r = await desk("lookup", { code: c });
-      if (!r.found) { setMissing(r.code); return; }
+      if (!r.found) { beep("bad"); setMissing(r.code); return; }
+      beep(r.returned ? "bad" : "read");
       setParcel({ awb: r.code, orderNos: r.orderNos, returnedAt: r.returned?.at || null });
       setLines(r.lines.map(toLine));
-    } catch (e) { fail(e); } finally { setBusy(false); }
+    } catch (e) { beep("bad"); fail(e); } finally { setBusy(false); }
   };
 
   const addBySku = async () => {
@@ -111,21 +119,35 @@ function ScanReturn({ settings, onSaved }: { settings: Settings; onSaved: () => 
         awb: parcel.awb, orderNos: parcel.orderNos,
         lines: lines.map((l) => ({ sku: l.sku, qty: l.qty, modelId: l.modelId, condition: l.condition, meesho: l.meesho, clearance: l.clearance, price: Number(l.price) })),
       });
-      toast.success(r.good ? `${r.good} sellable saved${r.clearance ? `, ${r.clearance} on Clearance` : ""}` : `${r.damaged} damaged saved`);
+      beep("saved");
+      setSaved({ skus: lines.map((l) => (l.qty > 1 ? `${l.sku} × ${l.qty}` : l.sku)), good: r.good, damaged: r.damaged, clearance: r.clearance });
       reset();
       onSaved();
-    } catch (e) { fail(e); } finally { setBusy(false); }
+    } catch (e) { beep("bad"); fail(e); } finally { setBusy(false); }
   };
 
   return (
     <Card>
       <CardHeader><CardTitle>Scan a returned parcel</CardTitle></CardHeader>
       <CardContent className="space-y-4">
-        {camera ? <Scanner onCode={(c) => void find(c)} onClose={() => setCamera(false)} /> : (
-          <form ref={form} className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void find(code); }}>
+        {saved && (
+          <div role="status" className="rounded-xl bg-[#1b7462] p-4 text-white">
+            <p className="flex items-center gap-2 text-xl font-bold"><CheckCircle2Icon className="size-6 shrink-0" /> Added to returns</p>
+            {saved.skus.map((x, i) => <p key={i} className="mt-1 break-all font-mono text-2xl font-bold leading-tight">{x}</p>)}
+            <p className="mt-2 text-sm">{[saved.good ? `${saved.good} sellable` : "", saved.damaged ? `${saved.damaged} damaged` : "", saved.clearance ? `${saved.clearance} on Clearance` : ""].filter(Boolean).join(" · ")}</p>
+          </div>
+        )}
+        {parcel && !parcel.returnedAt && lines.length > 0 && (
+          <div role="status" className="rounded-xl border-2 border-[#1b7462] bg-[#1b7462]/10 p-4">
+            <p className="text-sm font-semibold">Scanned{parcel.awb ? ` ${parcel.awb}` : ""}. Choose the condition and save.</p>
+            {lines.map((l, i) => <p key={i} className="mt-1 break-all font-mono text-2xl font-bold leading-tight">{l.sku}{l.qty > 1 ? ` × ${l.qty}` : ""}</p>)}
+          </div>
+        )}
+        {camera ? <Scanner onCode={(c) => void find(c)} onClose={() => { byCamera.current = false; setCamera(false); }} /> : (
+          <form ref={form} className="flex gap-2" onSubmit={(e) => { e.preventDefault(); arm(); byCamera.current = false; void find(code); }}>
             <Input autoFocus value={code} onChange={(e) => setCode(e.target.value)} placeholder="Scan or type the AWB or order number" className="h-12 font-mono" aria-label="AWB or order number" />
             <Button type="submit" className="h-12" disabled={busy || !code.trim()}>{busy ? <LoaderIcon className="size-4 animate-spin" /> : "Find"}</Button>
-            <Button type="button" variant="outline" className="h-12" onClick={() => setCamera(true)} aria-label="Scan with the camera"><CameraIcon className="size-5" /></Button>
+            <Button type="button" variant="outline" className="h-12" onClick={() => { arm(); byCamera.current = true; setSaved(null); setCamera(true); }} aria-label="Scan with the camera"><CameraIcon className="size-5" /></Button>
           </form>
         )}
 
@@ -153,7 +175,6 @@ function ScanReturn({ settings, onSaved }: { settings: Settings; onSaved: () => 
               <div className="min-w-0 space-y-1">
                 <p className="text-lg font-bold leading-tight">{l.name || l.sku}</p>
                 {l.model && <p className="font-semibold">{l.brand} {l.model}</p>}
-                <p className="break-all font-mono text-xs text-muted-foreground">{l.sku}</p>
                 {l.finish && <p className="text-sm text-muted-foreground">{l.finish} · Qty {l.qty}</p>}
               </div>
             </div>
@@ -356,6 +377,7 @@ function PlanList({ plan }: { plan: Plan }) {
         <li><b>{plan.added}</b> returned {plan.added === 1 ? "piece" : "pieces"} added</li>
         <li><b>{plan.removed}</b> sold or removed {plan.removed === 1 ? "piece" : "pieces"} taken off</li>
         <li><b>{plan.zeroed.toLocaleString("en-IN")}</b> listings of finished designs lowered</li>
+        {plan.refilled > 0 && <li><b>{plan.refilled.toLocaleString("en-IN")}</b> sold-out {plan.refilled === 1 ? "phone" : "phones"} back to 1, because the website still has the design</li>}
         {plan.restocked > 0 && <li><b>{plan.restocked.toLocaleString("en-IN")}</b> listings of restocked designs set</li>}
       </ul>
       {plan.notFound.length > 0 && (
@@ -401,7 +423,7 @@ function FilePicker({ file, busy, onPick }: { file: StockFile; busy: boolean; on
 const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 const isoDay = (d: Date) => d.toLocaleDateString("en-CA");
 
-function Returns({ pieces, file, onChanged }: { pieces: Piece[]; file: StockFile; onChanged: () => void }) {
+function Returns({ pieces, file, shelf, onChanged }: { pieces: Piece[]; file: StockFile; shelf: Shelf; onChanged: () => void }) {
   const [day, setDay] = useState(() => dayStart(new Date()));
   const [rows, setRows] = useState<Piece[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -421,10 +443,11 @@ function Returns({ pieces, file, onChanged }: { pieces: Piece[]; file: StockFile
   }, [day, pieces]);
 
   const make = async (f?: File) => {
+    if (!shelf.list) { toast.error(shelf.error || "The website's stock is still loading. Try again in a moment."); return; }
     setBusy(true);
     try {
       const { sheet, empty } = await file.open(f);
-      const p = planAll(sheet, empty, pieces);
+      const p = planAll(sheet, empty, pieces, compareStock(sheet, (d) => !!shelf.byKey.get(d)?.has).refill);
       setPlan(p); setZeroed(finishedOnSale(sheet, empty));
       if (!p.changes.size && !p.settled.length) { toast.info("Meesho's stock is already right. Nothing to upload."); return; }
       await file.download(sheet, p);
@@ -439,7 +462,7 @@ function Returns({ pieces, file, onChanged }: { pieces: Piece[]; file: StockFile
       <Card>
         <CardHeader><CardTitle>Meesho stock update</CardTitle></CardHeader>
         <CardContent className="space-y-4">
-          <p className="text-sm text-muted-foreground">{waiting ? `${waiting} ${waiting === 1 ? "change is" : "changes are"} waiting, from every day so far.` : "No returned pieces are waiting."} Designs finished on the website go to 0 in the same sheet.</p>
+          <p className="text-sm text-muted-foreground">{waiting ? `${waiting} ${waiting === 1 ? "change is" : "changes are"} waiting, from every day so far.` : "No returned pieces are waiting."} In the same sheet, designs finished on the website go to 0, and phones that sold out go back to 1 while the website has the design.</p>
           {file.pending ? <UploadedBox file={file} onChanged={() => { setPlan(null); onChanged(); }} />
             : file.saved ? <Button className="h-12 w-full sm:w-auto" disabled={busy} onClick={() => void make()}>{busy ? <LoaderIcon className="mr-2 size-4 animate-spin" /> : <DownloadIcon className="mr-2 size-4" />} Download Meesho stock sheet</Button>
               : file.saved === null ? <FilePicker file={file} busy={busy} onPick={(f) => void make(f)} /> : null}
@@ -493,7 +516,7 @@ function Returns({ pieces, file, onChanged }: { pieces: Piece[]; file: StockFile
 
 const parseCodes = (s: string) => s.split(/[\s,]+/).filter(Boolean).map(tidyCode);
 
-function StockSheet({ pieces, file, onChanged }: { pieces: Piece[]; file: StockFile; onChanged: () => void }) {
+function StockSheet({ pieces, file, shelf, onChanged }: { pieces: Piece[]; file: StockFile; shelf: Shelf; onChanged: () => void }) {
   const [data, setData] = useState<{ sheet: Sheet; empty: string[] } | null>(null);
   const [skip, setSkip] = useState<Set<string>>(new Set());
   const [zeroText, setZeroText] = useState("");
@@ -511,10 +534,10 @@ function StockSheet({ pieces, file, onChanged }: { pieces: Piece[]; file: StockF
 
   const offers = useMemo(() => (data ? finishedOnSale(data.sheet, data.empty) : []), [data]);
   const plan = useMemo(() => {
-    if (!data) return null;
+    if (!data || !shelf.list) return null;
     const zero = [...offers.filter((c) => !skip.has(c)), ...typedCodes].filter((c) => !setCodes.some((s) => s.code === c));
-    return planSheet(data.sheet, pieces, zero, setCodes);
-  }, [data, pieces, offers, skip, typedCodes, setCodes]);
+    return planSheet(data.sheet, pieces, zero, setCodes, compareStock(data.sheet, (d) => !!shelf.byKey.get(d)?.has).refill);
+  }, [data, shelf, pieces, offers, skip, typedCodes, setCodes]);
 
   const open = useCallback(async (f?: File) => {
     setBusy(true);
@@ -582,6 +605,103 @@ function StockSheet({ pieces, file, onChanged }: { pieces: Piece[]; file: StockF
   );
 }
 
+// ── The shelf: Skinly's own stock beside Meesho's ────────────────────────────
+
+const LOW: Record<"sheets" | "m", number> = { sheets: 2, m: 1 };
+
+export function ShelfStock({ shelf, file, pieces }: { shelf: Shelf; file: StockFile; pieces: Piece[] }) {
+  const [sheet, setSheet] = useState<Sheet | null>(null);
+  const [photos, setPhotos] = useState<Map<string, string>>(new Map());
+  const [q, setQ] = useState("");
+  const [show, setShow] = useState<"all" | "low" | "out" | "check">("all");
+  const [onlyMeesho, setOnlyMeesho] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (file.saved) void file.open().then((o) => setSheet(o.sheet)).catch(fail);
+  }, [file.saved, file.open]);
+  useEffect(() => {
+    void loadCatalogue().then((c) => {
+      const m = new Map<string, string>();
+      for (const p of c?.products || []) {
+        const k = tidyCode(p.design || ""), url = p.images?.[0]?.url;
+        if (k && url && (!m.has(k) || p.gadgetCategory === "phone")) m.set(k, url);
+      }
+      setPhotos(m);
+    });
+  }, []);
+
+  const meesho = useMemo(() => (sheet && shelf.list ? compareStock(sheet, (d) => !!shelf.byKey.get(d)?.has) : null), [sheet, shelf]);
+  const ready = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const p of pieces) if (p.status === "ready" && p.design) { const k = tidyCode(p.design) || p.design; m.set(k, (m.get(k) || 0) + 1); }
+    return m;
+  }, [pieces]);
+  if (shelf.error) return <p className="text-sm text-destructive">{shelf.error}</p>;
+  if (!shelf.list) return <Skeleton className="h-64 w-full" />;
+
+  const check = new Set(meesho?.offMeesho || []);
+  const base = meesho && onlyMeesho ? shelf.list.filter((d) => meesho.count.has(d.key)) : shelf.list;
+  const groups = {
+    all: base, low: base.filter((d) => d.has && d.left <= LOW[d.unit]), out: base.filter((d) => !d.has), check: base.filter((d) => check.has(d.key)),
+  };
+  const rows = q.trim() ? searchRows(groups[show], q, (d) => `${d.code} ${d.key}`, (d) => `${d.code} ${d.key} ${d.name} ${d.finish}`) : groups[show];
+
+  const zero = async (codes: string[]) => {
+    if (!window.confirm(`Set the website's stock to 0 for ${codes.join(", ")}? Every product made from ${codes.length === 1 ? "it" : "them"} will show sold out on goskinly.com.`)) return;
+    setBusy(true);
+    try { const r = await desk("zeroWebsite", { codes }); toast.success(`Website stock is 0 for ${r.done.length} ${r.done.length === 1 ? "design" : "designs"}`); } catch (e) { fail(e); } finally { setBusy(false); }
+  };
+
+  return (
+    <Card>
+      <CardHeader><CardTitle>Skinly stock, live</CardTitle></CardHeader>
+      <CardContent className="space-y-4">
+        <p className="text-sm text-muted-foreground">One sheet makes one skin for any phone. It comes off here when goskinly.com sells it or a Meesho label is uploaded.{!meesho && " Choose Meesho's inventory file in Returns once to see Meesho's side here."}</p>
+        {check.size > 0 && (
+          <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+            <p className="font-semibold">{check.size} {check.size === 1 ? "design is" : "designs are"} at 0 on Meesho, but the website still sells {check.size === 1 ? "it" : "them"}.</p>
+            <p>If the sheets are really finished, set the website to 0. If you do have them, put them back on Meesho in Stock sheet, like M-147=1.</p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" className="bg-white" onClick={() => setShow("check")}>See {check.size === 1 ? "it" : "them"}</Button>
+              <Button size="sm" disabled={busy} onClick={() => void zero([...check].map((k) => shelf.byKey.get(k)!.code).slice(0, 60))}>All finished: set the website to 0</Button>
+            </div>
+          </div>
+        )}
+        <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search a code or design, e.g. M-76" aria-label="Search designs" />
+        <div className="flex flex-wrap items-center gap-2">
+          {([["all", "All"], ["low", "Low"], ["out", "Finished"], ["check", "Doesn't match"]] as const).map(([k, label]) => (
+            <Button key={k} size="sm" variant={show === k ? "default" : "outline"} onClick={() => setShow(k)}>{label} {groups[k].length}</Button>
+          ))}
+          {meesho && <label className="ml-auto flex items-center gap-2 text-sm"><Checkbox checked={onlyMeesho} onCheckedChange={(v) => setOnlyMeesho(v === true)} /> Only designs on Meesho</label>}
+        </div>
+        {!rows.length && <p className="py-6 text-center text-sm text-muted-foreground">No designs here.</p>}
+        {rows.length > 0 && (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead><tr className="border-b-2 text-left text-xs text-muted-foreground [&>th]:whitespace-nowrap [&>th]:px-2 [&>th]:py-2 [&>th]:font-semibold"><th>Design</th><th className="!text-right">Skinly stock</th><th>Meesho phones on sale</th><th>Ready pieces</th><th /></tr></thead>
+              <tbody className="divide-y">
+                {rows.map((d) => {
+                  const m = meesho?.count.get(d.key);
+                  return (
+                    <tr key={`${d.unit}-${d.code}`} className="[&>td]:px-2 [&>td]:py-2">
+                      <td><div className="flex min-w-48 items-center gap-3"><Photo src={photos.get(d.key) || d.image} className="size-12" /><div><span className="font-mono font-bold">{d.code}</span><span className="block text-xs text-muted-foreground">{d.name}</span></div></div></td>
+                      <td className={`whitespace-nowrap text-right text-lg font-bold tabular-nums ${!d.has ? "text-destructive" : d.left <= LOW[d.unit] ? "text-amber-700" : ""}`}>{d.left} <span className="text-xs font-normal">{d.unit === "m" ? "m" : d.left === 1 ? "sheet" : "sheets"}</span></td>
+                      <td className="whitespace-nowrap tabular-nums">{m ? `${m.live} of ${m.listings}` : "—"}</td>
+                      <td className="tabular-nums">{ready.get(d.key) || "—"}</td>
+                      <td className="text-right">{check.has(d.key) && <Button size="sm" variant="outline" disabled={busy} onClick={() => void zero([d.code])}>Set website to 0</Button>}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 // ── Settings ────────────────────────────────────────────────────────────────
 
 function SettingsCard({ settings, onSaved }: { settings: Settings; onSaved: () => void }) {
@@ -618,6 +738,7 @@ export function MeeshoDesk() {
   const load = useCallback(() => { setError(""); desk("state").then(setState).catch((e) => setError(e?.message || "Could not load")); }, []);
   useEffect(load, [load]);
   const file = useStockFile(desk);
+  const shelf = useDesignStock();
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
@@ -634,14 +755,16 @@ export function MeeshoDesk() {
             <TabsTrigger value="returns">Returns</TabsTrigger>
             <TabsTrigger value="labels">Labels</TabsTrigger>
             <TabsTrigger value="pieces">Pieces ({state.pieces.filter((p) => p.status === "ready").length})</TabsTrigger>
+            <TabsTrigger value="shelf">Skinly stock</TabsTrigger>
             <TabsTrigger value="sheet">Stock sheet</TabsTrigger>
             <TabsTrigger value="settings">Settings</TabsTrigger>
           </TabsList>
           <TabsContent value="scan"><ScanReturn settings={state.settings} onSaved={load} /></TabsContent>
-          <TabsContent value="returns"><Returns pieces={state.pieces} file={file} onChanged={load} /></TabsContent>
+          <TabsContent value="returns"><Returns pieces={state.pieces} file={file} shelf={shelf} onChanged={load} /></TabsContent>
           <TabsContent value="labels"><Labels onSaved={load} /></TabsContent>
           <TabsContent value="pieces"><Pieces pieces={state.pieces} onChanged={load} /></TabsContent>
-          <TabsContent value="sheet"><StockSheet pieces={state.pieces} file={file} onChanged={load} /></TabsContent>
+          <TabsContent value="shelf"><ShelfStock shelf={shelf} file={file} pieces={state.pieces} /></TabsContent>
+          <TabsContent value="sheet"><StockSheet pieces={state.pieces} file={file} shelf={shelf} onChanged={load} /></TabsContent>
           <TabsContent value="settings"><SettingsCard settings={state.settings} onSaved={load} /></TabsContent>
         </Tabs>
       )}

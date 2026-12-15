@@ -163,13 +163,42 @@ export async function readStockSheet(file: File): Promise<Sheet> {
   throw new Error("This is not Meesho's inventory file: its Style ID and stock columns are missing.");
 }
 
+/** Phone skins only: a MacBook lid takes far more of a roll than "some left" means. Nord CE 5G listings stay off. */
+const canRefill = (sku: string) => !!parseSku(sku) && !/Nord-CE-5G$/i.test(sku);
+
+/**
+ * Each phone of a design is its own Meesho listing with "1 in stock", all cut
+ * from one pile. When a phone sells its 1, the pile may still hold sheets, so
+ * the listing can go back to 1.
+ *
+ * A design whose listings are nearly all 0 was taken off Meesho on purpose: it
+ * must not come back because the website's count is wrong. It is reported in
+ * `offMeesho` instead. (15 Dec 2026: designs on sale had 0 or 1 such listings
+ * of 51 to 450; finished ones had every listing at 0, L-354 all but one.)
+ */
+export function compareStock(sheet: Sheet, has: (design: string) => boolean) {
+  const count = new Map<string, { listings: number; live: number }>();
+  for (const row of sheet.rows) {
+    if (!row.design || !canRefill(row.sku)) continue;
+    const c = count.get(row.design) || { listings: 0, live: 0 };
+    c.listings++; if (row.stock > 0) c.live++;
+    count.set(row.design, c);
+  }
+  const refill = new Set<string>(), offMeesho: string[] = [];
+  for (const [design, c] of count) {
+    if (!has(design)) continue;
+    if (c.live * 2 >= c.listings) refill.add(design); else offMeesho.push(design);
+  }
+  return { count, refill, offMeesho: offMeesho.sort() };
+}
+
 export type SheetPiece = { id: string; sku: string; want: boolean; delta: number };
 export type Plan = {
   changes: Map<number, { row: SheetRow; to: number }>;
   /** Pieces this sheet settles, and whether Meesho's count then holds them. */
   settled: Array<{ id: string; onMeesho: boolean }>;
   notFound: SheetPiece[];
-  added: number; removed: number; zeroed: number; restocked: number;
+  added: number; removed: number; zeroed: number; restocked: number; refilled: number;
 };
 
 /**
@@ -179,15 +208,16 @@ export type Plan = {
  *   one sold on Clearance        current − 1
  *   a finished design            0, plus any ready pieces of that exact SKU
  *   a restocked design           the number typed, plus its ready pieces
+ *   a phone that sold its 1      1 again, while the website has the design (`refill`)
  */
-export function planSheet(sheet: Sheet, pieces: SheetPiece[], zero: string[], set: Array<{ code: string; qty: number }>): Plan {
+export function planSheet(sheet: Sheet, pieces: SheetPiece[], zero: string[], set: Array<{ code: string; qty: number }>, refill: Set<string> = new Set()): Plan {
   const exact = new Map<string, SheetRow>(), loose = new Map<string, SheetRow>();
   for (const row of sheet.rows) {
     if (!exact.has(row.sku)) exact.set(row.sku, row);
     const k = pieceKey(row.sku);
     if (!loose.has(k)) loose.set(k, row);
   }
-  const plan: Plan = { changes: new Map(), settled: [], notFound: [], added: 0, removed: 0, zeroed: 0, restocked: 0 };
+  const plan: Plan = { changes: new Map(), settled: [], notFound: [], added: 0, removed: 0, zeroed: 0, restocked: 0, refilled: 0 };
   const delta = new Map<number, number>(), ready = new Map<number, number>();
   for (const p of pieces) {
     if (!p.want && !p.delta) continue;
@@ -208,10 +238,12 @@ export function planSheet(sheet: Sheet, pieces: SheetPiece[], zero: string[], se
     // Nord CE 5G listings carry the wrong photo (Nov 2026): they are never restocked.
     else if (row.design && sets.has(row.design) && !/Nord-CE-5G$/i.test(row.sku)) to = sets.get(row.design)! + keep;
     else if (delta.get(row.r)) to = Math.max(0, row.stock + delta.get(row.r)!);
+    else if (row.stock === 0 && refill.has(row.design) && canRefill(row.sku)) to = 1;
     // A worked-out count may be off by one, so its number is written even when it looks the same.
     if (to === null || (to === row.stock && !row.est)) continue;
     if (row.design && zeros.has(row.design)) plan.zeroed++;
     else if (row.design && sets.has(row.design)) plan.restocked++;
+    else if (row.stock === 0 && !delta.get(row.r)) plan.refilled++;
     plan.changes.set(row.r, { row, to });
   }
   return plan;
