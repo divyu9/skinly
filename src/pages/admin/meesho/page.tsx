@@ -20,6 +20,7 @@ import { useDesignStock, type Shelf } from "./use-design-stock.ts";
 import { LinkSku } from "./LinkSku.tsx";
 import { Expected, type Mark } from "./Expected.tsx";
 import { signal } from "./beep.ts";
+import { Insights } from "./Insights.tsx";
 import { PackingList } from "./PackingList.tsx";
 import { DesignNames, NamesKey, PlanList } from "./PlanList.tsx";
 import { ScanReturn, type OnSave } from "./ScanReturn.tsx";
@@ -74,7 +75,7 @@ function Labels({ shelf, onLink, onSaved }: { shelf: Shelf; onLink: (l: Links) =
     let added = 0, already = 0;
     try {
       for (let i = 0; i < good.length; i += 50) {
-        const r = await desk("importLabels", { labels: good.slice(i, i + 50).map(({ awb, lines, page, ret }) => ({ awb, lines, page, ret })), recordOnly: old, source });
+        const r = await desk("importLabels", { labels: good.slice(i, i + 50).map(({ awb, lines, page, ret, sale }) => ({ awb, lines, page, ret, sale })), recordOnly: old, source });
         added += r.added; already += r.already;
         if (r.stock?.taken?.length) setDrawn((d) => [...d, ...r.stock.taken]);
         if (r.stockError) toast.error(r.stockError);
@@ -89,7 +90,7 @@ function Labels({ shelf, onLink, onSaved }: { shelf: Shelf; onLink: (l: Links) =
       <Card>
         <CardHeader><CardTitle>Upload labels</CardTitle></CardHeader>
         <CardContent className="space-y-4">
-          <p className="text-sm text-muted-foreground">Upload the label PDFs you download from Meesho each day. Only the AWB, SKU, quantity and order number are saved. The returns report (CSV) also works, for returns that carry a new AWB.</p>
+          <p className="text-sm text-muted-foreground">Upload the label PDFs you download from Meesho each day. Saved: AWB, SKU, quantity, order number, order date, amount and COD or prepaid. Never the customer's name, phone or address. The returns report (CSV) also works, for returns that carry a new AWB.</p>
           <DropZone accept=".pdf,.csv" multiple busy={busy} onFiles={(f) => void choose(f)}>
             <span className="font-semibold">Choose label PDFs or the returns CSV</span>
             <span className="hidden text-xs text-muted-foreground md:block">or drop them here</span>
@@ -582,7 +583,7 @@ function SettingsCard({ settings, onSaved }: { settings: Settings; onSaved: () =
   );
 }
 
-const TABS = ["scan", "labels", "returns", "pieces", "shelf", "sheet", "settings"];
+const TABS = ["scan", "labels", "returns", "pieces", "shelf", "sheet", "insights", "settings"];
 const CACHE = "skinly_meesho_";
 const store = (k: string, v: unknown) => { try { localStorage.setItem(CACHE + k, JSON.stringify(v)); } catch { /* full or private */ } };
 function readCache(): { state: State; linksAt: number } {
@@ -668,6 +669,7 @@ export function MeeshoDesk() {
             <TabsTrigger value="pieces">Pieces ({state.pieces.filter((p) => p.status === "ready").length})</TabsTrigger>
             <TabsTrigger value="shelf">Skinly stock</TabsTrigger>
             <TabsTrigger value="sheet">Stock sheet</TabsTrigger>
+            <TabsTrigger value="insights">Insights</TabsTrigger>
             <TabsTrigger value="settings">Settings</TabsTrigger>
           </TabsList>
           {/* Stays alive behind the other tabs: a paired phone may be scanning. */}
@@ -677,6 +679,7 @@ export function MeeshoDesk() {
           <TabsContent value="pieces"><Pieces pieces={state.pieces} onChanged={load} /></TabsContent>
           <TabsContent value="shelf"><ShelfStock shelf={shelf} file={file} pieces={state.pieces} /></TabsContent>
           <TabsContent value="sheet"><StockSheet pieces={state.pieces} fresh={fresh && !queue.waiting} file={file} shelf={shelf} onLink={link} linked={linked} onChanged={load} /></TabsContent>
+          <TabsContent value="insights"><Insights index={index} shelf={shelf} /></TabsContent>
           <TabsContent value="settings"><SettingsCard key={JSON.stringify(state.settings)} settings={state.settings} onSaved={load} /></TabsContent>
         </Tabs>
     </div>

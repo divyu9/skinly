@@ -8,7 +8,9 @@
 export type LabelLine = { sku: string; qty: number; orderNo: string };
 /** What Meesho's returns list says about a parcel coming back. */
 export type Ret = { state: "delivered" | "transit" | ""; type: "customer" | "rto" | ""; reason: string; on: string };
-export type Label = { awb: string; lines: LabelLine[]; page: string; title?: string; ret?: Ret };
+export type Label = { awb: string; lines: LabelLine[]; page: string; title?: string; ret?: Ret; sale?: Sale };
+/** What the invoice half of a label says about the sale: the day, the total and how it is paid. Nothing about the buyer. */
+export type Sale = { on: string; amount: number; pay: "cod" | "prepaid"; courier: string };
 
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 type Bit = { x: number; y: number; h: number; s: string };
@@ -51,7 +53,18 @@ export function readLabel(bits: Bit[], page: string): Label {
   const desc = title && at(/^Description$/i, end), other = desc && at(/^Other Charges$/i, desc.y);
   const name = desc ? squash(bits.filter((b) => b.y > desc.y + 4 && b.y < (other?.y ?? desc.y + 60) - 4 && b.x < desc.x + 60 && !/^\d{6}$/.test(b.s))
     .sort((a, b) => a.y - b.y || a.x - b.x).map((b) => b.s).join(" ")).replace(/\s*-\s*Free Size$/i, "") : "";
-  return { awb, lines, page, title: name };
+  // "Order Date" is a small column heading with the day under it.
+  const hDate = title && at(/^Order Date$/i, top);
+  const day = hDate && bits.filter((b) => b.y > hDate.y && b.y < hDate.y + 25 && Math.abs(b.x - hDate.x) < 25).map((b) => /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(b.s)).find(Boolean);
+  const tot = desc && bits.filter((b) => /^Total$/i.test(b.s) && b.y > desc.y + 10).sort((a, b) => a.y - b.y)[0];
+  const sum = tot && bits.filter((b) => Math.abs(b.y - tot.y) < 5 && /^Rs\.?\s*[\d,]+(\.\d+)?$/i.test(b.s)).sort((a, b) => b.x - a.x)[0];
+  const head = bits.filter((b) => title && b.y < top);
+  const sale: Sale = {
+    on: day ? `${day[3]}-${day[2]}-${day[1]}` : "", amount: sum ? Number(sum.s.replace(/^Rs\.?|[,\s]/gi, "")) || 0 : 0,
+    pay: head.some((b) => /^COD\b/.test(b.s)) ? "cod" : "prepaid",
+    courier: head.map((b) => /^(Valmo|Delhivery|Shadowfax|Xpress\s?bees|Ecom Express|Ekart)/i.exec(b.s)?.[1]).find(Boolean) || "",
+  };
+  return { awb, lines, page, title: name, sale };
 }
 
 export async function readLabelPdf(file: File): Promise<Label[]> {

@@ -30,6 +30,7 @@ import { materialDemand, syncStockForDesign } from "./materials";
  *                            ret: { state: delivered | transit, type: customer | rto, reason, on } from Meesho's returns list,
  *                            look[]: what each line is (Look), worked out once, so a scan needs no server,
  *                            updatedAt: moves when anything here changes, for the page's own copy,
+ *                            sale: { on: "2026-12-07", amount, pay: cod | prepaid, courier } from the label's invoice half,
  *                            page (file and page of the label), readyPieces[], createdAt }
  *   meeshoReturns/{AWB or order no}  one scanned parcel, so it can't be counted twice
  *   meeshoPieces/{id}  { sku, design, finish, brand, model, image, productId, status: ready | sold_meesho |
@@ -232,6 +233,10 @@ async function drawStock(cut: Array<{ sku: string; qty: number }>) {
   return { taken, unresolved: [...unresolved, ...demand.unresolved] };
 }
 
+const cleanSale = (s: any) => ({
+  on: /^20\d{2}-\d{2}-\d{2}$/.test(String(s?.on || "")) ? String(s.on) : "", amount: Math.max(0, Math.min(1e6, Number(s?.amount) || 0)),
+  pay: s?.pay === "cod" ? "cod" : s?.pay === "prepaid" ? "prepaid" : "", courier: String(s?.courier || "").replace(/[^A-Za-z ]/g, "").slice(0, 30),
+});
 const cleanRet = (r: any) => ({
   state: r?.state === "delivered" ? "delivered" : r?.state === "transit" ? "transit" : "",
   type: r?.type === "customer" ? "customer" : r?.type === "rto" ? "rto" : "",
@@ -283,7 +288,7 @@ async function scanIndex(data: any) {
   return {
     // A little overlap: another device may have been writing while this was read.
     at: now - 10_000, full: !since,
-    parcels: list.map((x) => ({ awb: x.awb, orderNos: x.orderNos || [], lines: x.lines || [], look: x.look || null, ret: x.ret || null })),
+    parcels: list.map((x) => ({ awb: x.awb, orderNos: x.orderNos || [], lines: x.lines || [], look: x.look || null, ret: x.ret || null, sale: x.sale || null, returnAwb: x.returnAwb === true, addedAt: Number(x.createdAt) || 0 })),
     done: rets.docs.map((d) => ({ key: d.id, at: Number((d.data() as any).at) || 0, how: (d.data() as any).how || "" })),
   };
 }
@@ -333,13 +338,14 @@ async function importLabels(data: any, uid: string) {
   const recordOnly = data?.recordOnly === true;
   const returnAwb = data?.source === "returns_report";
   const labels = new Map<string, Array<{ sku: string; qty: number; orderNo: string }>>();
+  const sales = new Map<string, any>();
   const pages = new Map<string, string>(), rets = new Map<string, any>();
   for (const r of rows) {
     const awb = cleanAwb(r?.awb);
     const lines = (Array.isArray(r?.lines) ? r.lines : []).map((l: any) => ({
       sku: cleanSku(l?.sku), qty: Math.max(1, Math.min(50, Math.floor(Number(l?.qty) || 1))), orderNo: cleanOrder(l?.orderNo),
     })).filter((l: any) => l.sku);
-    if (awb.length >= 8 && lines.length) { labels.set(awb, lines); pages.set(awb, String(r?.page || "").slice(0, 160)); if (returnAwb) rets.set(awb, cleanRet(r?.ret)); }
+    if (awb.length >= 8 && lines.length) { labels.set(awb, lines); pages.set(awb, String(r?.page || "").slice(0, 160)); if (returnAwb) rets.set(awb, cleanRet(r?.ret)); else sales.set(awb, cleanSale(r?.sale)); }
   }
   if (!labels.size) throw new HttpsError("invalid-argument", "No label with an AWB and a SKU was found");
 
@@ -354,13 +360,18 @@ async function importLabels(data: any, uid: string) {
   for (const [awb, lines] of labels) {
     const ref = db().collection("meeshoShipments").doc(awb);
     try {
-      await ref.create({ awb, lines, orderNos: lines.map((l) => l.orderNo).filter(Boolean), ...(returnAwb ? { returnAwb: true, ret: rets.get(awb) } : {}), ...(recordOnly ? { old: true } : {}), page: pages.get(awb) || "", createdAt: Date.now(), updatedAt: Date.now(), createdBy: uid });
+      await ref.create({ awb, lines, orderNos: lines.map((l) => l.orderNo).filter(Boolean), ...(returnAwb ? { returnAwb: true, ret: rets.get(awb) } : {}), ...(recordOnly ? { old: true } : {}), ...(returnAwb ? {} : { sale: sales.get(awb) }), page: pages.get(awb) || "", createdAt: Date.now(), updatedAt: Date.now(), createdBy: uid });
     } catch (e: any) {
       // Uploaded before (gRPC 6 = already exists): its ready piece was decided then.
       if (e?.code !== 6) throw e;
       already++;
       // The returns list again: the parcel has moved on (in transit, then delivered), or went out with a label uploaded here.
       if (returnAwb) await ref.update({ ret: rets.get(awb), updatedAt: Date.now() });
+      else {
+        // In the returns list first, and now its own label: it is a sale too.
+        const had = (await ref.get()).data() as any;
+        if (!had?.sale?.on) await ref.update({ sale: sales.get(awb), ...(had?.returnAwb ? { returnAwb: admin.firestore.FieldValue.delete(), old: true } : {}), updatedAt: Date.now() });
+      }
       continue;
     }
     added++;
