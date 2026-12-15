@@ -1,5 +1,6 @@
 import * as admin from "firebase-admin";
-import { onCall, HttpsError } from "firebase-functions/v1/https";
+import * as functionsV1 from "firebase-functions/v1";
+import { HttpsError } from "firebase-functions/v1/https";
 import { requireAdmin } from "./auth";
 import { isBuyable } from "./clearance";
 import { materialDemand, syncStockForDesign } from "./materials";
@@ -534,8 +535,11 @@ async function zeroWebsite(data: any) {
   return { done, missing };
 }
 
-export const meeshoDesk = onCall(async (data: any, context: any) => {
+// 1 GB for its faster processor, not the memory: at 256 MB a cold start took 7 seconds (15 Dec 2026).
+export const meeshoDesk = functionsV1.runWith({ memory: "1GB", timeoutSeconds: 120 }).https.onCall(async (data: any, context: any) => {
   const { uid } = await requireAdmin(context);
+  // The open page asks this every few minutes, so the next scan doesn't wait for a cold start.
+  if (data?.action === "warm") return { ok: true };
   await loadLinks();
   switch (String(data?.action || "")) {
     case "state": {

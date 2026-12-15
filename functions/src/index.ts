@@ -3,73 +3,10 @@ import * as admin from "firebase-admin";
 dotenv.config();
 admin.initializeApp();
 
-export * from "./phonepe";
-export * from "./placeorder";
-export * from "./rapidshyp";
-export * from "./rapidshypWebhook";
-export * from "./seo";
-export * from "./r2";
-export * from "./orders";
-export * from "./ordersAdmin";
-export * from "./orderStatus";
-export * from "./backup";
-export * from "./orderSweeps";
-export * from "./reviewRequests";
-export * from "./dailyDigest";
-export * from "./seoAuto";
-export * from "./guidesAuto";
-export * from "./trackOrder";
-export * from "./orderNotifications";
-export * from "./loginOtp";
-export * from "./codOtp";
-export * from "./abandonedCarts";
-export * from "./collectionSync";
-export * from "./productGadget";
-export * from "./mockupCoverage";
-export * from "./mockupTodo";
-export * from "./mockupAlias";
-export * from "./mockupSizes";
-export * from "./imageSizes";
-export * from "./referrals";
-export * from "./brands";
-export * from "./whatsappWorker";
-export * from "./poyo";
-export * from "./materials";
-export * from "./listings";
-export * from "./launch";
-export * from "./modelRequests";
-export * from "./ownership";
-export * from "./payLink";
-export { adminPhonePeRefund, adminPhonePeRefundStatus } from "./phonepeRefund";
-export * from "./reviews";
-export * from "./pltSync";
-export * from "./plotterModels";
-export * from "./orderConfirm";
-export * from "./brandScope";
-export * from "./delhivery";
-export * from "./orderView";
-export * from "./reviewRewards";
-export * from "./orderEmail";
-export * from "./shippingCompare";
-export * from "./rapidshypSync";
-export * from "./dashboard";
-export * from "./homeRankings";
-export * from "./addOns";
-export * from "./funnel";
-export * from "./orderSources";
-export * from "./emailEvents";
-export { metaCapiTestPurchase } from "./metaCapi";
-export { syncCart, getCheckoutSnapshot } from "./cartSync";
-export { sendCartSaveOtp, verifyCartSaveOtp } from "./phoneOtp";
-export * from "./walletEmail";
-export * from "./restockRequested";
-export * from "./adminOrderEmail";
-export * from "./contacts";
-export * from "./orderItems";
-export * from "./modelRequestsAdmin";
-export * from "./activity";
-export * from "./stockHistory";
-export { addRtoToClearance, removeClearanceItem, listClearance, addClearanceStock, updateClearanceItem, getClearanceUpi, saveClearanceUpi, submitUpiPayment, confirmUpiPayment, upiOrderSweep, setClearanceVideo, onOrderReleaseClearance } from "./clearance";
-
-export { createShipmozoShipment, shipmozoLabel, shipmozoTrackingSync, refreshShipmozoTracking } from "./shipmozo";
-export { meeshoDesk } from "./meesho";
+/*
+ * A function that starts cold loads this file, and with it every other
+ * function's code. Admin › Meesho is used at a packing table, a scan at a
+ * time, so it loads only its own. Deploys (no FUNCTION_TARGET) see them all.
+ */
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+module.exports = process.env.FUNCTION_TARGET === "meeshoDesk" ? require("./meesho") : require("./all");

@@ -8,6 +8,8 @@ export async function desk(action: string, data: Record<string, unknown> = {}) {
   const [{ functions }, { httpsCallable }] = await Promise.all([import("@/lib/firebase"), import("firebase/functions")]);
   return (await httpsCallable(functions, "meeshoDesk", { timeout: 120_000 })({ action, ...data })).data as any;
 }
+/** What a list showed last, so it shows again at once while the new one is read. Gone when the page is closed. */
+export const lastSeen = new Map<string, any>();
 export const fail = (e: any) => toast.error(e?.message || "Something went wrong");
 export const when = (t: number) => new Date(t).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 

@@ -13,7 +13,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card.t
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs.tsx";
 import { loadCatalogue } from "@/lib/catalogue.ts";
 import { searchRows } from "@/lib/search-match";
-import { desk, DropZone, fail, Photo, when } from "./common.tsx";
+import { desk, DropZone, fail, lastSeen, Photo, when } from "./common.tsx";
 import { compareStock, isLinked, linkByName, planSheet, readLabelPdf, readName, readReturnsCsv, setLinks, type Label, type Links, type Plan, type Sheet, type Unknown } from "./files.ts";
 import { finishedOnSale, planAll, tidyCode, useStockFile, type StockFile } from "./use-stock-file.ts";
 import { useDesignStock, type Shelf } from "./use-design-stock.ts";
@@ -247,7 +247,7 @@ const clearanceState = (p: Piece) => (!p.clearance || p.clearance.status === "re
 const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 const isoDay = (d: Date) => d.toLocaleDateString("en-CA");
 
-function Returns({ pieces, file, shelf, onLink, onChanged }: { pieces: Piece[]; file: StockFile; shelf: Shelf; onLink: (l: Links) => Promise<void>; onChanged: () => void }) {
+function Returns({ pieces, file, shelf, onLink, refresh, onChanged }: { pieces: Piece[]; file: StockFile; shelf: Shelf; onLink: (l: Links) => Promise<void>; refresh: () => Promise<State>; onChanged: () => void }) {
   const [day, setDay] = useState(() => dayStart(new Date()));
   const [rows, setRows] = useState<Piece[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -259,10 +259,11 @@ function Returns({ pieces, file, shelf, onLink, onChanged }: { pieces: Piece[]; 
   // `pieces` changes after every save, so the day is read again with it.
   useEffect(() => {
     let alive = true;
-    setRows(null);
+    const key = `returns-${day.getTime()}`;
+    setRows(lastSeen.get(key) || null);
     desk("returns", { from: day.getTime(), to: new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime() })
-      .then((r) => { if (alive) setRows(r.pieces); })
-      .catch((e) => { if (alive) { setRows([]); fail(e); } });
+      .then((r) => { lastSeen.set(key, r.pieces); if (alive) setRows(r.pieces); })
+      .catch((e) => { if (alive) { setRows((x) => x || []); fail(e); } });
     return () => { alive = false; };
   }, [day, pieces]);
 
@@ -270,8 +271,9 @@ function Returns({ pieces, file, shelf, onLink, onChanged }: { pieces: Piece[]; 
     if (!shelf.list) { toast.error(shelf.error || "The website's stock is still loading. Try again in a moment."); return; }
     setBusy(true);
     try {
-      const { sheet, empty } = await file.open(f);
-      const p = planAll(sheet, empty, pieces, compareStock(sheet, (d) => !!shelf.byKey.get(d)?.has).refill);
+      // Never from the copy shown at opening: a phone may have added a return since.
+      const [{ sheet, empty }, now] = await Promise.all([file.open(f), refresh()]);
+      const p = planAll(sheet, empty, now.pieces, compareStock(sheet, (d) => !!shelf.byKey.get(d)?.has).refill);
       setPlan(p); setZeroed(finishedOnSale(sheet, empty));
       if (!p.changes.size && !p.settled.length) { toast.info("Meesho's stock is already right. Nothing to upload."); return; }
       await file.download(sheet, p);
@@ -355,7 +357,7 @@ function Returns({ pieces, file, shelf, onLink, onChanged }: { pieces: Piece[]; 
 
 const parseCodes = (s: string) => s.split(/[\s,]+/).filter(Boolean).map(tidyCode);
 
-function StockSheet({ pieces, file, shelf, onLink, linked, onChanged }: { pieces: Piece[]; file: StockFile; shelf: Shelf; onLink: (l: Links) => Promise<void>; linked: number; onChanged: () => void }) {
+function StockSheet({ pieces, fresh, file, shelf, onLink, linked, onChanged }: { pieces: Piece[]; fresh: boolean; file: StockFile; shelf: Shelf; onLink: (l: Links) => Promise<void>; linked: number; onChanged: () => void }) {
   const [data, setData] = useState<{ sheet: Sheet; empty: string[] } | null>(null);
   const [skip, setSkip] = useState<Set<string>>(new Set());
   const [zeroText, setZeroText] = useState("");
@@ -436,7 +438,7 @@ function StockSheet({ pieces, file, shelf, onLink, linked, onChanged }: { pieces
         {plan && !file.pending && (
           <div className="space-y-3 rounded-xl border-2 p-4">
             <PlanList plan={plan} />
-            <Button className="h-11" disabled={busy || wrong || (!plan.changes.size && !plan.settled.length)} onClick={() => void download()}><DownloadIcon className="mr-2 size-4" /> Download sheet</Button>
+            <Button className="h-11" disabled={busy || wrong || !fresh || (!plan.changes.size && !plan.settled.length)} onClick={() => void download()}><DownloadIcon className="mr-2 size-4" /> Download sheet</Button>
           </div>
         )}
         <UploadedBox file={file} onChanged={() => { setZeroText(""); setSetText(""); onChanged(); }} />
@@ -591,23 +593,51 @@ function SettingsCard({ settings, onSaved }: { settings: Settings; onSaved: () =
   );
 }
 
+const CACHE = "skinly_meesho_";
+const store = (k: string, v: unknown) => { try { localStorage.setItem(CACHE + k, JSON.stringify(v)); } catch { /* full or private */ } };
+function readCache(): { state: State; linksAt: number } {
+  const get = (k: string) => { try { return JSON.parse(localStorage.getItem(CACHE + k) || "null"); } catch { return null; } };
+  const s = get("state"), l = get("links");
+  if (l?.links) setLinks(l.links);
+  return {
+    state: s?.pieces && s?.settings ? s : { pieces: [], settings: { clearanceOn: true, drawStock: true, priceMatte: 99, price3d: 149 } },
+    linksAt: l?.links ? Number(l.at) : -1,
+  };
+}
+
 export function MeeshoDesk() {
-  const [state, setState] = useState<State | null>(null);
+  // Opens with what it showed last time, then brings it up to date.
+  const [first] = useState(readCache);
+  const [state, setState] = useState<State>(first.state);
+  const [fresh, setFresh] = useState(false);
   const [error, setError] = useState("");
-  const linksAt = useRef(-1);
-  const [linked, setLinked] = useState(0);
-  const load = useCallback(() => {
-    setError("");
-    desk("state", { linksAt: linksAt.current }).then((r) => {
-      if (r.links) { setLinks(r.links); linksAt.current = r.linksAt; setLinked(r.linksAt); }
-      setState(r);
-    }).catch((e) => setError(e?.message || "Could not load"));
+  const linksAt = useRef(first.linksAt);
+  const [linked, setLinked] = useState(first.linksAt);
+  const keepLinks = useCallback((l: Links, at: number) => {
+    setLinks(l); linksAt.current = at; setLinked(at);
+    store("links", { links: l, at });
   }, []);
+  const refresh = useCallback(async (): Promise<State> => {
+    const r = await desk("state", { linksAt: linksAt.current });
+    if (r.links) keepLinks(r.links, r.linksAt);
+    const s: State = { pieces: r.pieces, settings: r.settings };
+    setState(s); setFresh(true); setError("");
+    store("state", s);
+    return s;
+  }, [keepLinks]);
+  const load = useCallback(() => { refresh().catch((e) => setError(e?.message || "Could not load")); }, [refresh]);
   useEffect(load, [load]);
+  // A server left alone for a few minutes goes to sleep, and the next scan waits for it to start.
+  useEffect(() => {
+    const t = setInterval(() => { if (document.visibilityState === "visible") void desk("warm").catch(() => {}); }, 4 * 60_000);
+    const back = () => { if (document.visibilityState === "visible") load(); };
+    document.addEventListener("visibilitychange", back);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", back); };
+  }, [load]);
   const link = useCallback(async (links: Links) => {
     const r = await desk("saveLinks", { links });
-    setLinks(r.links); linksAt.current = r.linksAt; setLinked(r.linksAt);
-  }, []);
+    keepLinks(r.links, r.linksAt);
+  }, [keepLinks]);
   const file = useStockFile(desk, link);
   const shelf = useDesignStock();
 
@@ -618,8 +648,6 @@ export function MeeshoDesk() {
         <p className="mt-1 hidden text-sm text-muted-foreground md:block">Scan what came back, sell it again on Meesho and Clearance, and keep Meesho's stock right.</p>
       </div>
       {error && <div className="flex items-center gap-3 text-sm text-destructive">{error}<Button size="sm" variant="outline" onClick={load}>Try again</Button></div>}
-      {!state && !error && <Skeleton className="h-64 w-full" />}
-      {state && (
         <Tabs defaultValue="scan" className="gap-4">
           {/* One row that slides on a phone. */}
           <TabsList className="h-auto w-full justify-start overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>button]:h-11 [&>button]:flex-none [&>button]:px-4 md:[&>button]:h-9 md:[&>button]:flex-1 md:[&>button]:px-2">
@@ -633,14 +661,13 @@ export function MeeshoDesk() {
           </TabsList>
           {/* Stays alive behind the other tabs: a paired phone may be scanning. */}
           <TabsContent value="scan" forceMount className="data-[state=inactive]:hidden"><ScanReturn clearanceOn={state.settings.clearanceOn} shelf={shelf} onLink={link} onSaved={load} /></TabsContent>
-          <TabsContent value="returns"><Returns pieces={state.pieces} file={file} shelf={shelf} onLink={link} onChanged={load} /></TabsContent>
+          <TabsContent value="returns"><Returns pieces={state.pieces} file={file} shelf={shelf} onLink={link} refresh={refresh} onChanged={load} /></TabsContent>
           <TabsContent value="labels"><Labels shelf={shelf} onLink={link} onSaved={load} /></TabsContent>
           <TabsContent value="pieces"><Pieces pieces={state.pieces} onChanged={load} /></TabsContent>
           <TabsContent value="shelf"><ShelfStock shelf={shelf} file={file} pieces={state.pieces} /></TabsContent>
-          <TabsContent value="sheet"><StockSheet pieces={state.pieces} file={file} shelf={shelf} onLink={link} linked={linked} onChanged={load} /></TabsContent>
-          <TabsContent value="settings"><SettingsCard settings={state.settings} onSaved={load} /></TabsContent>
+          <TabsContent value="sheet"><StockSheet pieces={state.pieces} fresh={fresh} file={file} shelf={shelf} onLink={link} linked={linked} onChanged={load} /></TabsContent>
+          <TabsContent value="settings"><SettingsCard key={JSON.stringify(state.settings)} settings={state.settings} onSaved={load} /></TabsContent>
         </Tabs>
-      )}
     </div>
   );
 }

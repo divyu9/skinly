@@ -29,6 +29,17 @@ function idb<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest
 const read = <T,>(key: string) => idb<T | undefined>("readonly", (s) => s.get(key));
 const write = (key: string, v: unknown) => idb<void>("readwrite", (s) => (v === null ? s.delete(key) : s.put(v, key)));
 
+/** Unpacking 23,000 listings takes a moment: done once per file, not at every tab. */
+let parsed: { blob: Blob; sheet: Promise<Sheet> } | null = null;
+function parse(s: Saved): Promise<Sheet> {
+  if (parsed?.blob !== s.blob) {
+    const sheet = readStockSheet(new File([s.blob], s.name));
+    parsed = { blob: s.blob, sheet };
+    sheet.catch(() => { parsed = null; });
+  }
+  return parsed.sheet;
+}
+
 type Desk = (action: string, data?: Record<string, unknown>) => Promise<any>;
 
 export function useStockFile(desk: Desk, link: (l: Links) => Promise<void>) {
@@ -45,12 +56,12 @@ export function useStockFile(desk: Desk, link: (l: Links) => Promise<void>) {
   const open = useCallback(async (f?: File): Promise<{ sheet: Sheet; empty: string[] }> => {
     let s = saved || null;
     if (f) {
-      await readStockSheet(f); // refused here if it isn't Meesho's
       s = { name: f.name, blob: f, at: Math.min(Date.now(), f.lastModified || Date.now()), known: {} };
+      await parse(s); // refused here if it isn't Meesho's
     }
     if (!s) throw new Error("Choose Meesho's inventory file first");
     const times = [s.at, ...Object.values(s.known).map((k) => k.at)];
-    const [sheet, d] = await Promise.all([readStockSheet(new File([s.blob], s.name)), desk("sheetData", { since: Math.min(...times) })]);
+    const [sheet, d] = await Promise.all([parse(s), desk("sheetData", { since: Math.min(...times) })]);
     if (f) { await write("file", s); setSaved(s); }
     // SKUs that are only a number: linked by product name here, the rest asked on the page.
     const byName = linkByName(sheet);

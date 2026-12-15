@@ -3,7 +3,7 @@ import { ChevronLeftIcon, ChevronRightIcon, PackageCheckIcon, RefreshCwIcon } fr
 import { Button } from "@/components/ui/button.tsx";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
-import { desk, fail, Photo, when } from "./common.tsx";
+import { desk, fail, lastSeen, Photo, when } from "./common.tsx";
 
 type Parcel = {
   awb: string; page: string;
@@ -22,9 +22,10 @@ export function PackingList({ version }: { version: number }) {
   const today = day.toDateString() === new Date().toDateString();
   useEffect(() => {
     let alive = true;
-    setParcels(null);
+    const key = `packing-${day.getTime()}`;
+    setParcels(lastSeen.get(key) || null);
     desk("packing", { from: day.getTime(), to: new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime() })
-      .then((r) => { if (alive) setParcels(r.parcels); }).catch((e) => { if (alive) { setParcels([]); fail(e); } });
+      .then((r) => { lastSeen.set(key, r.parcels); if (alive) setParcels(r.parcels); }).catch((e) => { if (alive) { setParcels((p) => p || []); fail(e); } });
     return () => { alive = false; };
   }, [day, version, again]);
 
