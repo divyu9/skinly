@@ -6,7 +6,9 @@
  * pdfjs and fflate are loaded only when a file is chosen.
  */
 export type LabelLine = { sku: string; qty: number; orderNo: string };
-export type Label = { awb: string; lines: LabelLine[]; page: string; title?: string };
+/** What Meesho's returns list says about a parcel coming back. */
+export type Ret = { state: "delivered" | "transit" | ""; type: "customer" | "rto" | ""; reason: string; on: string };
+export type Label = { awb: string; lines: LabelLine[]; page: string; title?: string; ret?: Ret };
 
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 type Bit = { x: number; y: number; h: number; s: string };
@@ -93,11 +95,19 @@ export async function readReturnsCsv(file: File): Promise<Label[]> {
   if (h < 0) throw new Error("No AWB and SKU columns in this file. Download the Returns report as CSV from Meesho.");
   const col = (...res: RegExp[]) => { for (const re of res) { const i = rows[h].findIndex((c) => re.test(c.trim())); if (i >= 0) return i; } return -1; };
   const iAwb = col(/return.*awb/i, /awb/i), iSku = col(/^sku/i, /sku/i), iQty = col(/qty|quantity/i), iOrder = col(/sub.?order/i, /order.*(no|num|id)/i);
+  const iState = col(/^status$/i, /return.?status/i), iType = col(/return.?type/i, /^type$/i), iWhy = col(/return.?reason$/i, /reason/i);
+  const iDone = col(/delivered.*(on|date)/i), iDue = col(/expected/i);
+  const at = (r: string[], i: number) => (i >= 0 ? squash(r[i] || "") : "");
   const by = new Map<string, Label>();
   for (const r of rows.slice(h + 1)) {
     const awb = (r[iAwb] || "").toUpperCase().replace(/[^A-Z0-9]/g, ""), sku = squash(r[iSku] || "");
     if (awb.length < 8 || !sku) continue;
-    const l = by.get(awb) || { awb, lines: [], page: file.name };
+    const done = at(r, iDone), state = at(r, iState), type = at(r, iType);
+    const delivered = /deliver/i.test(state) && !/out for|undeliver/i.test(state) || (!state && !!done);
+    const l: Label = by.get(awb) || {
+      awb, lines: [], page: file.name,
+      ret: { state: delivered ? "delivered" : /transit|out for|pick/i.test(state) || at(r, iDue) ? "transit" : "", type: /customer/i.test(type) ? "customer" : /rto|courier/i.test(type) ? "rto" : "", reason: at(r, iWhy).replace(/^n\/?a$/i, ""), on: delivered ? done : at(r, iDue) },
+    };
     l.lines.push({ sku, qty: Math.max(1, Number(iQty >= 0 ? r[iQty] : 1) || 1), orderNo: iOrder >= 0 ? (r[iOrder] || "").replace(/[^A-Za-z0-9_-]/g, "") : "" });
     by.set(awb, l);
   }

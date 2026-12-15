@@ -18,6 +18,7 @@ import { compareStock, isLinked, linkByName, planSheet, readLabelPdf, readName, 
 import { finishedOnSale, planAll, tidyCode, useStockFile, type StockFile } from "./use-stock-file.ts";
 import { useDesignStock, type Shelf } from "./use-design-stock.ts";
 import { LinkSku } from "./LinkSku.tsx";
+import { Expected } from "./Expected.tsx";
 import { PackingList } from "./PackingList.tsx";
 import { ScanReturn } from "./ScanReturn.tsx";
 
@@ -69,7 +70,7 @@ function Labels({ shelf, onLink, onSaved }: { shelf: Shelf; onLink: (l: Links) =
     let added = 0, already = 0;
     try {
       for (let i = 0; i < good.length; i += 50) {
-        const r = await desk("importLabels", { labels: good.slice(i, i + 50).map(({ awb, lines, page }) => ({ awb, lines, page })), recordOnly: old, source });
+        const r = await desk("importLabels", { labels: good.slice(i, i + 50).map(({ awb, lines, page, ret }) => ({ awb, lines, page, ret })), recordOnly: old, source });
         added += r.added; already += r.already;
         if (r.stock?.taken?.length) setDrawn((d) => [...d, ...r.stock.taken]);
         if (r.stockError) toast.error(r.stockError);
@@ -297,6 +298,8 @@ function Returns({ pieces, file, shelf, onLink, refresh, onChanged }: { pieces: 
           {plan && zeroed.length > 0 && <p className="text-sm">Finished on the website, so set to 0: <span className="font-mono">{zeroed.join(", ")}</span></p>}
         </CardContent>
       </Card>
+
+      <Expected version={pieces} />
 
       <Card>
         <CardHeader>

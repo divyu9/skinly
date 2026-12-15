@@ -9,7 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card.t
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog.tsx";
 import { desk, isTouch, Photo, when } from "./common.tsx";
 import { arm, signal } from "./beep.ts";
-import type { Links } from "./files.ts";
+import type { Links, Ret } from "./files.ts";
 import { LinkSku } from "./LinkSku.tsx";
 import { Scanner } from "./Scanner.tsx";
 import { useRemoteHost, type Scan } from "./remote.ts";
@@ -21,7 +21,8 @@ type Line = {
   designEmpty?: boolean | null; clearancePrice?: number;
   condition: "good" | "damaged" | ""; clearance: boolean; meesho: boolean; price: string;
 };
-type Parcel = { awb: string; orderNos: string[]; returnedAt: number | null };
+type Parcel = { awb: string; orderNos: string[]; returnedAt: number | null; ret?: Ret | null };
+const aboutReturn = (r?: Ret | null) => (r?.type === "customer" ? `Customer return${r.reason ? `: ${r.reason}` : ""}. Check it well.` : r?.type === "rto" ? "RTO: the customer never opened it." : "");
 const canClear = (l: Line) => l.known && !!l.listing && !!l.brand && !!l.model;
 const skuOf = (l: Line) => (l.qty > 1 ? `${l.sku} × ${l.qty}` : l.sku);
 const nameOf = (l?: Line) => (l ? [l.name, [l.brand, l.model].filter(Boolean).join(" ")].filter(Boolean).join(" · ") : "");
@@ -67,10 +68,10 @@ export function ScanReturn({ clearanceOn, shelf, onLink, onSaved }: { clearanceO
         return;
       }
       const ls: Line[] = r.lines.map(toLine);
-      setParcel({ awb: r.code, orderNos: r.orderNos, returnedAt: r.returned?.at || null });
+      setParcel({ awb: r.code, orderNos: r.orderNos, returnedAt: r.returned?.at || null, ret: r.ret });
       setLines(ls);
       signal(r.returned ? "bad" : "read");
-      if (fromPhone) host.answer({ code: c, state: r.returned ? "returned" : "found", skus: ls.map(skuOf), name: nameOf(ls[0]), text: r.returned ? `Scanned on ${when(r.returned.at)}. Not counted again.` : "Is it sellable?" });
+      if (fromPhone) host.answer({ code: c, state: r.returned ? "returned" : "found", skus: ls.map(skuOf), name: nameOf(ls[0]), text: r.returned ? `Scanned on ${when(r.returned.at)}. Not counted again.` : [aboutReturn(r.ret), "Is it sellable?"].filter(Boolean).join(" ") });
     } catch (e: any) {
       bad(e?.message || "Could not look it up. Scan it again.");
       if (fromPhone) host.answer({ code: c, state: "error", skus: [], name: "", text: e?.message || "Could not look it up. Scan it again." });
@@ -171,6 +172,7 @@ export function ScanReturn({ clearanceOn, shelf, onLink, onSaved }: { clearanceO
           <div role="status" className="rounded-xl border-4 border-[#1b7462] bg-[#1b7462]/10 p-4">
             <p className="flex items-center gap-2 font-bold"><CheckCircle2Icon className="size-5 shrink-0 text-[#1b7462]" /> Scanned <span className="break-all font-mono text-sm">{parcel.awb}</span></p>
             {lines.map((l, i) => <p key={i} className="mt-1 break-all font-mono text-2xl font-bold leading-tight">{skuOf(l)}</p>)}
+            {aboutReturn(parcel.ret) && <p className={`mt-2 text-sm font-semibold ${parcel.ret?.type === "customer" ? "text-red-700" : ""}`}>{aboutReturn(parcel.ret)}</p>}
           </div>
         )}
         {(error || missing || parcel?.returnedAt) && (

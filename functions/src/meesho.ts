@@ -27,6 +27,7 @@ import { materialDemand, syncStockForDesign } from "./materials";
  * placed on goskinly.com.
  *
  *   meeshoShipments/{AWB}  { awb, lines: [{ sku, qty, orderNo }], orderNos[], returnAwb?, old? (not a new sale),
+ *                            ret: { state: delivered | transit, type: customer | rto, reason, on } from Meesho's returns list,
  *                            page (file and page of the label), readyPieces[], createdAt }
  *   meeshoReturns/{AWB or order no}  one scanned parcel, so it can't be counted twice
  *   meeshoPieces/{id}  { sku, design, finish, brand, model, image, productId, status: ready | sold_meesho |
@@ -229,18 +230,40 @@ async function drawStock(cut: Array<{ sku: string; qty: number }>) {
   return { taken, unresolved: [...unresolved, ...demand.unresolved] };
 }
 
+const cleanRet = (r: any) => ({
+  state: r?.state === "delivered" ? "delivered" : r?.state === "transit" ? "transit" : "",
+  type: r?.type === "customer" ? "customer" : r?.type === "rto" ? "rto" : "",
+  reason: String(r?.reason || "").trim().slice(0, 160), on: String(r?.on || "").trim().slice(0, 30),
+});
+
+/** Every return Meesho lists, and whether it was scanned here: a delivered one that wasn't is a missing parcel. */
+async function expectedReturns() {
+  const ships = (await db().collection("meeshoShipments").where("ret.state", "in", ["delivered", "transit"]).limit(2000).get()).docs.map((d) => d.data() as any);
+  const keys = [...new Set(ships.map((x) => returnKey(x.awb, x.orderNos)))];
+  const seen = new Map<string, any>();
+  for (let i = 0; i < keys.length; i += 300) {
+    (await db().getAll(...keys.slice(i, i + 300).map((k) => db().collection("meeshoReturns").doc(k)))).forEach((d) => { if (d.exists) seen.set(d.id, d.data()); });
+  }
+  return {
+    list: ships.map((x) => {
+      const s = seen.get(returnKey(x.awb, x.orderNos));
+      return { awb: x.awb, orderNo: x.orderNos?.[0] || "", skus: (x.lines || []).map((l: any) => (l.qty > 1 ? `${l.sku} × ${l.qty}` : l.sku)), ...x.ret, scanned: s ? { at: s.at, good: Number(s.good) || 0, damaged: Number(s.damaged) || 0 } : null };
+    }),
+  };
+}
+
 async function importLabels(data: any, uid: string) {
   const rows: any[] = Array.isArray(data?.labels) ? data.labels.slice(0, 400) : [];
   const recordOnly = data?.recordOnly === true;
   const returnAwb = data?.source === "returns_report";
   const labels = new Map<string, Array<{ sku: string; qty: number; orderNo: string }>>();
-  const pages = new Map<string, string>();
+  const pages = new Map<string, string>(), rets = new Map<string, any>();
   for (const r of rows) {
     const awb = cleanAwb(r?.awb);
     const lines = (Array.isArray(r?.lines) ? r.lines : []).map((l: any) => ({
       sku: cleanSku(l?.sku), qty: Math.max(1, Math.min(50, Math.floor(Number(l?.qty) || 1))), orderNo: cleanOrder(l?.orderNo),
     })).filter((l: any) => l.sku);
-    if (awb.length >= 8 && lines.length) { labels.set(awb, lines); pages.set(awb, String(r?.page || "").slice(0, 160)); }
+    if (awb.length >= 8 && lines.length) { labels.set(awb, lines); pages.set(awb, String(r?.page || "").slice(0, 160)); if (returnAwb) rets.set(awb, cleanRet(r?.ret)); }
   }
   if (!labels.size) throw new HttpsError("invalid-argument", "No label with an AWB and a SKU was found");
 
@@ -255,11 +278,13 @@ async function importLabels(data: any, uid: string) {
   for (const [awb, lines] of labels) {
     const ref = db().collection("meeshoShipments").doc(awb);
     try {
-      await ref.create({ awb, lines, orderNos: lines.map((l) => l.orderNo).filter(Boolean), ...(returnAwb ? { returnAwb: true } : {}), ...(recordOnly ? { old: true } : {}), page: pages.get(awb) || "", createdAt: Date.now(), createdBy: uid });
+      await ref.create({ awb, lines, orderNos: lines.map((l) => l.orderNo).filter(Boolean), ...(returnAwb ? { returnAwb: true, ret: rets.get(awb) } : {}), ...(recordOnly ? { old: true } : {}), page: pages.get(awb) || "", createdAt: Date.now(), createdBy: uid });
     } catch (e: any) {
       // Uploaded before (gRPC 6 = already exists): its ready piece was decided then.
       if (e?.code !== 6) throw e;
       already++;
+      // The returns list again: the parcel has moved on (in transit, then delivered), or went out with a label uploaded here.
+      if (returnAwb) await ref.update({ ret: rets.get(awb) });
       continue;
     }
     added++;
@@ -315,7 +340,7 @@ async function lookup(data: any) {
   const s = snap.data() as any;
   const ret = (await db().collection("meeshoReturns").doc(returnKey(s.awb, s.orderNos)).get()).data() as any;
   return {
-    found: true, code: s.awb, orderNos: s.orderNos || [], returned: ret ? { at: ret.at } : null,
+    found: true, code: s.awb, orderNos: s.orderNos || [], returned: ret ? { at: ret.at } : null, ret: s.ret || null,
     lines: await Promise.all((s.lines as any[]).map(async (l) => ({ ...l, ...(await describe(l.sku)) }))),
   };
 }
@@ -368,7 +393,10 @@ async function saveReturn(data: any, uid: string) {
 
   const batch = db().batch();
   // create() refuses a second scan of the same parcel, even from two phones at once.
-  batch.create(db().collection("meeshoReturns").doc(key), { awb, orderNos, pieces: out.length, at: Date.now(), by: uid });
+  batch.create(db().collection("meeshoReturns").doc(key), {
+    awb, orderNos, pieces: out.length, good: out.filter((o) => o.piece.status === "ready").length,
+    damaged: out.filter((o) => o.piece.status === "damaged").length, at: Date.now(), by: uid,
+  });
   for (const o of out) {
     const pref = db().collection("meeshoPieces").doc();
     if (o.clearance) {
@@ -553,6 +581,7 @@ export const meeshoDesk = functionsV1.runWith({ memory: "1GB", timeoutSeconds: 1
     case "describe": return describe(cleanSku(data?.sku), String(data?.modelId || "") || undefined);
     case "saveReturn": return saveReturn(data, uid);
     case "returns": return returnsBetween(data);
+    case "expected": return expectedReturns();
     case "packing": return packingList(data);
     case "sheetData": { const [codes, sold] = await Promise.all([emptyDesigns(), salesSince(data)]); return { codes, ...sold }; }
     case "sheetUploaded": return sheetUploaded(data);
