@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card.tsx";
-import { desk, fail, lastSeen, when } from "./common.tsx";
-import type { Ret } from "./files.ts";
+import { toast } from "sonner";
+import { desk, DropZone, fail, lastSeen, when } from "./common.tsx";
+import { readReturnsCsv, type Ret } from "./files.ts";
 
 type Row = Ret & { awb: string; orderNo: string; skus: string[]; scanned: { at: number; good: number; damaged: number } | null };
 const result = (r: Row) => (!r.scanned ? "" : [r.scanned.good ? (r.scanned.good > 1 ? `${r.scanned.good} good` : "Good") : "", r.scanned.damaged ? (r.scanned.damaged > 1 ? `${r.scanned.damaged} damaged` : "Damaged") : ""].filter(Boolean).join(", "));
@@ -9,17 +10,35 @@ const typeOf = (r: Row) => (r.type === "customer" ? "Customer return" : r.type =
 const time = (s: string) => Date.parse(s) || 0;
 
 /**
- * Meesho's own list of returns (the CSV uploaded in Labels) against what was
+ * Meesho's own list of returns (a CSV, uploaded here) against what was
  * scanned: a parcel Meesho calls delivered that nobody has scanned is missing.
  */
 export function Expected({ version }: { version: unknown }) {
   const [rows, setRows] = useState<Row[]>(() => lastSeen.get("expected") || []);
   const [show, setShow] = useState<"left" | "done" | "coming">("left");
+  const [busy, setBusy] = useState(false);
+  const [uploads, setUploads] = useState(0);
+  const upload = async (files: File[]) => {
+    setBusy(true);
+    try {
+      if (files.some((f) => !/\.csv$/i.test(f.name))) throw new Error("Choose the returns list as a .csv file. Label PDFs go in Labels and packing.");
+      let added = 0, already = 0;
+      for (const f of files) {
+        const list = await readReturnsCsv(f);
+        if (!list.length) throw new Error(`${f.name}: no returns found in it`);
+        for (let i = 0; i < list.length; i += 50) {
+          const r = await desk("importLabels", { source: "returns_report", labels: list.slice(i, i + 50).map(({ awb, lines, page, ret }) => ({ awb, lines, page, ret })) });
+          added += r.added; already += r.already;
+        }
+      }
+      toast.success(`${added} returns added${already ? `, ${already} updated` : ""}. You can scan them now.`);
+    } catch (e) { fail(e); } finally { setBusy(false); setUploads((n) => n + 1); }
+  };
   useEffect(() => {
     let alive = true;
     desk("expected").then((r) => { lastSeen.set("expected", r.list); if (alive) setRows(r.list); }).catch((e) => { if (alive) fail(e); });
     return () => { alive = false; };
-  }, [version]);
+  }, [version, uploads]);
 
   const groups = useMemo(() => {
     const sorted = [...rows].sort((a, b) => time(b.on) - time(a.on) || a.awb.localeCompare(b.awb));
@@ -29,7 +48,20 @@ export function Expected({ version }: { version: unknown }) {
       coming: sorted.filter((r) => r.state === "transit" && !r.scanned).reverse(),
     };
   }, [rows]);
-  if (!rows.length) return null;
+  const box = (
+    <DropZone accept=".csv" multiple busy={busy} onFiles={(f) => void upload(f)}>
+      <span className="font-semibold">{rows.length ? "Upload a newer returns list (CSV)" : "Upload Meesho's returns list (CSV)"}</span>
+      <span className="text-xs text-muted-foreground"><span className="hidden md:inline">Drop the file here, or click to choose it. </span>The same parcel is never added twice.</span>
+    </DropZone>
+  );
+  if (!rows.length) {
+    return (
+      <Card>
+        <CardHeader><CardTitle>Returns Meesho says you should have</CardTitle></CardHeader>
+        <CardContent className="space-y-3"><p className="text-sm text-muted-foreground">After this, scanning a parcel's AWB shows its SKU, and any parcel that never reached you is listed here.</p>{box}</CardContent>
+      </Card>
+    );
+  }
   const list = groups[show];
   return (
     <Card>
@@ -74,6 +106,7 @@ export function Expected({ version }: { version: unknown }) {
             </table>
           </div>
         )}
+        {box}
       </CardContent>
     </Card>
   );

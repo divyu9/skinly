@@ -268,6 +268,8 @@ function Returns({ pieces, file, shelf, onLink, refresh, onChanged }: { pieces: 
   const waiting = pieces.filter((p) => p.delta !== 0).length;
   return (
     <div className="space-y-4">
+      <Expected version={pieces} />
+
       <Card>
         <CardHeader><CardTitle>Meesho stock update</CardTitle></CardHeader>
         <CardContent className="space-y-4">
@@ -279,8 +281,6 @@ function Returns({ pieces, file, shelf, onLink, refresh, onChanged }: { pieces: 
           {made && <PlanList plan={made.plan} sheet={made.sheet} shelf={shelf} />}
         </CardContent>
       </Card>
-
-      <Expected version={pieces} />
 
       <Card>
         <CardHeader>
