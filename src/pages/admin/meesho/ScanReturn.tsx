@@ -14,6 +14,12 @@ import { LinkSku } from "./LinkSku.tsx";
 import { Scanner } from "./Scanner.tsx";
 import { useRemoteHost, type Scan } from "./remote.ts";
 import type { Shelf } from "./use-design-stock.ts";
+import { returnKey, type Known, type ScanIndex } from "./scan-index.ts";
+import { tidyCode } from "./use-stock-file.ts";
+import type { Failed, Job } from "./save-queue.ts";
+
+export type OnSave = (label: string, payload: Job["payload"], count: { good: number; damaged: number }) => void;
+type Prices = { clearanceOn: boolean; priceMatte: number; price3d: number };
 
 type Line = {
   sku: string; qty: number; design: string; name: string; finish: string; brand: string; model: string; modelId?: string; image: string;
@@ -21,13 +27,17 @@ type Line = {
   designEmpty?: boolean | null; clearancePrice?: number;
   condition: "good" | "damaged" | ""; clearance: boolean; meesho: boolean; price: string;
 };
-type Parcel = { awb: string; orderNos: string[]; returnedAt: number | null; sentAgain?: boolean; ret?: Ret | null };
+type Parcel = { awb: string; orderNos: string[]; returnedAt: number | null; how?: string; ret?: Ret | null };
+const GONE: Record<string, string> = { sent: "sent again for another order", thrown: "thrown away" };
+/** Several phones fit and nobody has said which: Clearance would show the wrong one. */
+const needsPhone = (l: Line) => l.condition === "good" && l.candidates.length > 0;
 const aboutReturn = (r?: Ret | null) => (r?.type === "customer" ? `Customer return${r.reason ? `: ${r.reason}` : ""}. Check it well.` : r?.type === "rto" ? "RTO: the customer never opened it." : "");
 const canClear = (l: Line) => l.known && !!l.listing && !!l.brand && !!l.model;
 const skuOf = (l: Line) => (l.qty > 1 ? `${l.sku} × ${l.qty}` : l.sku);
 const nameOf = (l?: Line) => (l ? [l.name, [l.brand, l.model].filter(Boolean).join(" ")].filter(Boolean).join(" · ") : "");
 
-export function ScanReturn({ clearanceOn, shelf, onLink, onSaved }: { clearanceOn: boolean; shelf: Shelf; onLink: (l: Links) => Promise<void>; onSaved: () => void }) {
+export function ScanReturn({ request, settings, index, shelf, onLink, onSave, refused }: { refused: Failed | null; request: { awb: string; n: number } | null; settings: Prices; index: ScanIndex; shelf: Shelf; onLink: (l: Links) => Promise<void>; onSave: OnSave }) {
+  const { clearanceOn } = settings;
   const [code, setCode] = useState("");
   const [camera, setCamera] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -55,11 +65,38 @@ export function ScanReturn({ clearanceOn, shelf, onLink, onSaved }: { clearanceO
   const cancel = () => { clear(); focus(); };
   const bad = (text: string) => { signal("bad"); setError(text); };
 
+  /** A parcel as the page already knows it: priced and checked against the live shelf here, no server. */
+  const fromIndex = (p: Known): Line[] | null => (p.look ? p.lines.map((l, n) => {
+    const k = p.look![n];
+    const shelved = shelf.byKey.get(tidyCode(k.design) || k.design);
+    return toLine({ ...k, qty: l.qty, listing: k.listed ? { productId: "" } : null, designEmpty: shelved ? !shelved.has : null, clearancePrice: k.finish === "3D" ? settings.price3d : settings.priceMatte });
+  }) : null);
+
+  const show = (c: string, fromPhone: boolean, p: Parcel, ls: Line[]) => {
+    setParcel(p); setLines(ls);
+    signal(p.returnedAt ? "bad" : "read");
+    if (!fromPhone) return;
+    host.answer({
+      code: c, state: p.returnedAt ? "returned" : "found", skus: ls.map(skuOf), name: nameOf(ls[0]),
+      text: p.how ? `Marked as ${GONE[p.how] || p.how}. If it is here, press Undo on the computer in Returns, then scan it.` : p.returnedAt ? `Scanned on ${when(p.returnedAt)}. Not counted again.` : [aboutReturn(p.ret), "Is it sellable?"].filter(Boolean).join(" "),
+    });
+  };
+
   const find = async (raw: string, fromPhone = false) => {
     const c = raw.trim();
     if (!c || working.current) return;
     remoteCode.current = fromPhone ? c : "";
-    clear(); setSaved(null); setCode(c); lock(true);
+    clear(); setSaved(null); setCode(c);
+    const hit = index.find(c);
+    const ready = hit && !hit.done ? fromIndex(hit.parcel) : null;
+    if (hit && ready) { show(c, fromPhone, { awb: hit.parcel.awb, orderNos: hit.parcel.orderNos, returnedAt: null, ret: hit.parcel.ret }, ready); return; }
+    // Saved a moment ago on this very page: no need to ask.
+    if (hit?.done && Date.now() - hit.done.at < 10 * 60_000) {
+      show(c, fromPhone, { awb: hit.parcel.awb, orderNos: hit.parcel.orderNos, returnedAt: hit.done.at, how: hit.done.how, ret: hit.parcel.ret }, fromIndex(hit.parcel) || []);
+      return;
+    }
+    signal("tick");
+    lock(true);
     try {
       const r = await desk("lookup", { code: c });
       if (!r.found) {
@@ -67,35 +104,36 @@ export function ScanReturn({ clearanceOn, shelf, onLink, onSaved }: { clearanceO
         if (fromPhone) host.answer({ code: c, state: "missing", skus: [], name: "", text: "Type the SKU on the computer, or scan the barcode again." });
         return;
       }
-      const ls: Line[] = r.lines.map(toLine);
-      setParcel({ awb: r.code, orderNos: r.orderNos, returnedAt: r.returned?.at || null, sentAgain: r.returned?.sentAgain, ret: r.ret });
-      setLines(ls);
-      signal(r.returned ? "bad" : "read");
-      if (fromPhone) host.answer({ code: c, state: r.returned ? "returned" : "found", skus: ls.map(skuOf), name: nameOf(ls[0]), text: r.returned?.sentAgain ? "Marked as sent again. If it is here, press Undo on the computer in Returns, then scan it." : r.returned ? `Scanned on ${when(r.returned.at)}. Not counted again.` : [aboutReturn(r.ret), "Is it sellable?"].filter(Boolean).join(" ") });
+      if (!r.returned) index.mark(returnKey(r.code, r.orderNos), null); // undone on another device
+      show(c, fromPhone, { awb: r.code, orderNos: r.orderNos, returnedAt: r.returned?.at || null, how: r.returned?.how, ret: r.ret }, r.lines.map(toLine));
     } catch (e: any) {
       bad(e?.message || "Could not look it up. Scan it again.");
       if (fromPhone) host.answer({ code: c, state: "error", skus: [], name: "", text: e?.message || "Could not look it up. Scan it again." });
     } finally { lock(false); }
   };
 
-  const save = async (p: Parcel | null, ls: Line[]) => {
-    if (!p || working.current) return;
+  // "Open" in the returns list: an opened return has no label left to scan.
+  useEffect(() => { if (request) { setCamera(false); void find(request.awb); } /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [request]);
+
+  /** Done for the person scanning; the server gets it behind them (save-queue.ts). */
+  const save = (p: Parcel | null, ls: Line[]) => {
+    if (!p || p.returnedAt) return;
     const tell = (state: "saved" | "error", text: string) => { if (remoteCode.current) host.answer({ code: remoteCode.current, state, skus: ls.map(skuOf), name: nameOf(ls[0]), text }); };
     if (ls.some((l) => !l.condition)) { toast.error("Choose Sellable or Damaged for every item"); return; }
-    if (ls.some((l) => l.ask)) { bad("Say what the SKU is first"); tell("error", "Say on the computer what this SKU is, then save there."); return; }
-    lock(true); setError("");
-    try {
-      const r = await desk("saveReturn", {
-        awb: p.awb, orderNos: p.orderNos,
-        lines: ls.map((l) => ({ sku: l.sku, qty: l.qty, modelId: l.modelId, condition: l.condition, meesho: l.meesho, clearance: l.clearance, price: Number(l.price) })),
-      });
-      signal("saved");
-      tell("saved", [r.good ? `${r.good} sellable` : "", r.damaged ? `${r.damaged} damaged` : "", r.clearance ? `${r.clearance} on Clearance` : ""].filter(Boolean).join(", "));
-      clear();
-      setSaved({ skus: ls.map(skuOf), good: r.good, damaged: r.damaged, clearance: r.clearance });
-      focus();
-      onSaved();
-    } catch (e: any) { bad(e?.message || "Not saved. Try again."); tell("error", e?.message || "Not saved. Try again."); } finally { lock(false); }
+    const stop = ls.some((l) => l.ask) ? "Say what this SKU is first" : ls.some((l) => needsPhone(l)) ? "Choose which phone it is for first" : ls.some((l) => l.condition === "good" && !l.meesho && !l.clearance) ? "Choose Meesho, Clearance or both" : ls.some((l) => l.condition === "good" && l.clearance && !(Number(l.price) > 0)) ? "Set a Clearance price" : "";
+    if (stop) { signal("bad"); toast.error(stop); tell("error", `${stop}, on the computer.`); return; }
+    const count = (f: (l: Line) => boolean) => ls.filter(f).reduce((n, l) => n + l.qty, 0);
+    const good = count((l) => l.condition === "good"), damaged = count((l) => l.condition === "damaged"), clearance = count((l) => l.condition === "good" && l.clearance);
+    if (p.awb || p.orderNos.length) index.mark(returnKey(p.awb, p.orderNos), { at: Date.now(), how: "" });
+    onSave(ls.map(skuOf).join(", "), {
+      awb: p.awb, orderNos: p.orderNos,
+      lines: ls.map((l) => ({ sku: l.sku, qty: l.qty, modelId: l.modelId, condition: l.condition, meesho: l.meesho, clearance: l.clearance, price: Number(l.price) })),
+    }, { good, damaged });
+    signal("saved");
+    tell("saved", [good ? `${good} sellable` : "", damaged ? `${damaged} damaged` : "", clearance ? `${clearance} on Clearance` : ""].filter(Boolean).join(", "));
+    clear();
+    setSaved({ skus: ls.map(skuOf), good, damaged, clearance });
+    focus();
   };
 
   const host = useRemoteHost((s: Scan) => {
@@ -108,10 +146,22 @@ export function ScanReturn({ clearanceOn, shelf, onLink, onSaved }: { clearanceO
     if (!p || p.returnedAt || remoteCode.current !== s.code) { host.answer({ code: s.code, state: "error", skus: [], name: "", text: "That parcel is no longer on the computer. Scan it again." }); return; }
     const done = ls.map((l) => ({ ...l, condition: s.act as "good" | "damaged" }));
     setLines(done);
-    void save(p, done);
+    save(p, done);
   });
 
+  // The phone has moved on by the time the server refuses a parcel: tell it anyway.
+  useEffect(() => {
+    if (refused) host.answer({ code: refused.payload.awb, state: "error", skus: [refused.label], name: "", text: `${refused.error}. See the computer.`, late: true });
+    /* eslint-disable-next-line react-hooks/exhaustive-deps */
+  }, [refused]);
+
   const patch = (i: number, p: Partial<Line>) => setLines((ls) => ls.map((l, n) => (n === i ? { ...l, ...p } : l)));
+  // One item: the tap saves it. Several: each is chosen, then saved together.
+  const choose = (i: number, condition: "good" | "damaged") => {
+    const next = lines.map((l, n) => (n === i ? { ...l, condition } : l));
+    setLines(next);
+    if (next.length === 1) save(parcel, next);
+  };
   const again = async (i: number, modelId?: string) => {
     const l = lines[i];
     lock(true);
@@ -142,6 +192,7 @@ export function ScanReturn({ clearanceOn, shelf, onLink, onSaved }: { clearanceO
 
   const open = parcel && !parcel.returnedAt;
   const ready = open && lines.length > 0 && lines.every((l) => l.condition && !l.ask);
+  const one = lines.length === 1;
   return (
     <Card className="max-sm:border-0 max-sm:shadow-none">
       <CardHeader className="max-sm:px-0">
@@ -177,8 +228,8 @@ export function ScanReturn({ clearanceOn, shelf, onLink, onSaved }: { clearanceO
         )}
         {(error || missing || parcel?.returnedAt) && (
           <div role="alert" className="space-y-3 rounded-xl bg-red-600 p-4 text-white">
-            <p className="flex items-center gap-2 text-xl font-bold"><TriangleAlertIcon className="size-7 shrink-0" /> {error ? "Not done" : missing ? "Not in the labels" : parcel?.sentAgain ? "Marked as sent again" : "Already scanned"}</p>
-            <p className="break-words">{error || (missing ? `${missing} is not in the uploaded labels. Scan the AWB barcode again, or type the SKU printed under Product Details.` : parcel!.sentAgain ? "This parcel is marked as sent again for another order. If it is still here, press Undo next to it in Returns (scanned or sent), then scan it." : `This parcel was scanned on ${when(parcel!.returnedAt!)}. It is not counted again.`)}</p>
+            <p className="flex items-center gap-2 text-xl font-bold"><TriangleAlertIcon className="size-7 shrink-0" /> {error ? "Not done" : missing ? "Not in the labels" : parcel?.how ? `Marked as ${GONE[parcel.how] || parcel.how}` : "Already scanned"}</p>
+            <p className="break-words">{error || (missing ? `${missing} is not in the uploaded labels. Scan the AWB barcode again, or type the SKU printed under Product Details.` : parcel!.how ? `This parcel is marked as ${GONE[parcel!.how] || parcel!.how}. If it is still here, press Undo next to it in Returns (done), then scan it.` : `This parcel was scanned on ${when(parcel!.returnedAt!)}. It is not counted again.`)}</p>
             {missing && (
               <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void addBySku(); }}>
                 <Input value={sku} onChange={(e) => setSku(e.target.value)} placeholder="GS5-M-76-Motorola-Edge-50-Fusion" autoCapitalize="characters" autoCorrect="off" spellCheck={false} className="h-12 bg-white font-mono text-black" aria-label="SKU on the label" />
@@ -227,10 +278,10 @@ export function ScanReturn({ clearanceOn, shelf, onLink, onSaved }: { clearanceO
               </label>
             )}
             <div className="grid grid-cols-2 gap-2">
-              <Button type="button" variant={l.condition === "good" ? "default" : "outline"} className="h-16 text-lg font-bold" onClick={() => patch(i, { condition: "good" })}>Sellable</Button>
-              <Button type="button" variant={l.condition === "damaged" ? "destructive" : "outline"} className="h-16 text-lg font-bold" onClick={() => patch(i, { condition: "damaged" })}>Damaged</Button>
+              <Button type="button" variant={l.condition === "good" ? "default" : "outline"} className="h-16 text-lg font-bold" onClick={() => choose(i, "good")}>Sellable</Button>
+              <Button type="button" variant={l.condition === "damaged" ? "destructive" : "outline"} className="h-16 text-lg font-bold" onClick={() => choose(i, "damaged")}>Damaged</Button>
             </div>
-            {l.condition === "good" && (
+            {l.condition !== "damaged" && (
               <div className="text-sm">
                 <label className="flex min-h-11 items-center gap-3"><Checkbox className="size-5" checked={l.meesho} onCheckedChange={(v) => patch(i, { meesho: v === true })} /> Add to the Meesho stock sheet</label>
                 <div className="flex min-h-11 flex-wrap items-center gap-2">
@@ -249,8 +300,8 @@ export function ScanReturn({ clearanceOn, shelf, onLink, onSaved }: { clearanceO
         {open && (
           // Within the thumb's reach on a phone, however long the parcel's list is.
           <div className="flex gap-2 max-sm:sticky max-sm:bottom-0 max-sm:-mx-4 max-sm:border-t max-sm:bg-background max-sm:p-4">
-            <Button className="h-14 flex-1 text-lg font-bold" disabled={busy || !ready} onClick={() => void save(parcel, lines)}>{busy ? "Saving…" : "Save return"}</Button>
-            <Button variant="outline" className="h-14" disabled={busy} onClick={cancel}>Cancel</Button>
+            {!one && <Button className="h-14 flex-1 text-lg font-bold" disabled={busy || !ready} onClick={() => save(parcel, lines)}>Save return</Button>}
+            <Button variant="outline" className={one ? "h-12 flex-1" : "h-14"} disabled={busy} onClick={cancel}>Cancel</Button>
           </div>
         )}
       </CardContent>

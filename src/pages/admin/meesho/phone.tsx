@@ -22,10 +22,14 @@ export default function ScannerPhone() {
 
   const next = () => { current.current = ""; setCode(""); setAnswer(null); setWaiting(""); setSlow(false); };
   const { state, send } = useRemotePhone(id, (a) => {
-    if (a.code !== current.current) return;
+    if (a.code !== current.current) {
+      // A parcel saved earlier was refused by the server after all.
+      if (a.state !== "error" || !a.late) return;
+      current.current = a.code; setCode(a.code);
+    }
     setWaiting(""); setSlow(false); setAnswer(a);
     signal(a.state === "saved" ? "saved" : a.state === "found" ? "read" : "bad");
-    if (a.state === "saved") { setCount((n) => n + 1); setTimeout(() => { if (current.current === a.code) next(); }, 1400); }
+    if (a.state === "saved") { setCount((n) => n + 1); setTimeout(() => { if (current.current === a.code) next(); }, 700); }
   });
   useEffect(() => {
     if (!waiting) return;
@@ -51,7 +55,8 @@ export default function ScannerPhone() {
     setWaiting(act === "find" ? "find" : "save"); setSlow(false);
     send(act, c).catch(() => { setWaiting(""); signal("bad"); setAnswer({ code: c, state: "error", skus: [], name: "", text: "Not sent. Check the phone's internet.", at: 0 }); });
   };
-  const read = (c: string) => { current.current = c; setCode(c); setAnswer(null); go("find", c); };
+  const read = (c: string) => {
+    signal("tick"); current.current = c; setCode(c); setAnswer(null); go("find", c); };
 
   const bad = answer && ["missing", "returned", "error"].includes(answer.state);
   return (

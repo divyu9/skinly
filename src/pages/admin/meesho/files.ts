@@ -134,7 +134,7 @@ export function parseSku(sku: string): { design: string; device: string } | null
 /** "R-09" and "R-9" are one code. */
 const codeKey = (c: string) => c.toUpperCase().replace(/^([A-Z]+)-?0*(\d+)$/, "$1-$2");
 /** The design a listing is made from, MacBook lids (GSMB-R-73-…) included. Anchored, so Galaxy "M-16" is never design M-16. */
-const rowDesign = (sku: string) => { if (isNumber(sku)) return codeKey(parseSku(sku)?.design || ""); const m = /^(?:[A-Z]{2,4}\d?-)?([A-Z]{1,2})-?0*(\d+)(?:-|$)/i.exec(sku); return m ? `${m[1].toUpperCase()}-${m[2]}` : ""; };
+export const rowDesign = (sku: string) => { if (isNumber(sku)) return codeKey(parseSku(sku)?.design || ""); const m = /^(?:[A-Z]{2,4}\d?-)?([A-Z]{1,2})-?0*(\d+)(?:-|$)/i.exec(sku); return m ? `${m[1].toUpperCase()}-${m[2]}` : ""; };
 const pieceKey = (sku: string) => { const p = parseSku(sku); return p && p.device !== "?" ? `${codeKey(p.design)}|${norm(p.device)}` : norm(sku); };
 
 export type SheetRow = {

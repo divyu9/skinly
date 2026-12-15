@@ -18,10 +18,13 @@ import { compareStock, isLinked, linkByName, meeshoNames, planSheet, readLabelPd
 import { finishedOnSale, planAll, tidyCode, useStockFile, type StockFile } from "./use-stock-file.ts";
 import { useDesignStock, type Shelf } from "./use-design-stock.ts";
 import { LinkSku } from "./LinkSku.tsx";
-import { Expected } from "./Expected.tsx";
+import { Expected, type Mark } from "./Expected.tsx";
+import { signal } from "./beep.ts";
 import { PackingList } from "./PackingList.tsx";
 import { DesignNames, NamesKey, PlanList } from "./PlanList.tsx";
-import { ScanReturn } from "./ScanReturn.tsx";
+import { ScanReturn, type OnSave } from "./ScanReturn.tsx";
+import { returnKey, useScanIndex, type ScanIndex } from "./scan-index.ts";
+import { useSaveQueue, type Failed } from "./save-queue.ts";
 
 /**
  * Admin › Meesho (functions/src/meesho.ts): the day's labels in, returned
@@ -231,7 +234,7 @@ const clearanceState = (p: Piece) => (!p.clearance || p.clearance.status === "re
 const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 const isoDay = (d: Date) => d.toLocaleDateString("en-CA");
 
-function Returns({ pieces, file, shelf, onLink, refresh, onChanged }: { pieces: Piece[]; file: StockFile; shelf: Shelf; onLink: (l: Links) => Promise<void>; refresh: () => Promise<State>; onChanged: () => void }) {
+function Returns({ pieces, file, shelf, onLink, refresh, onHere, onChanged, index, settings, marks, onMark, onSave, saving }: { saving: number; index: ScanIndex; settings: Settings; marks: Record<string, Mark | null>; onMark: (awb: string, m: Mark | null) => void; onSave: OnSave; onHere: (awb: string) => void; pieces: Piece[]; file: StockFile; shelf: Shelf; onLink: (l: Links) => Promise<void>; refresh: () => Promise<State>; onChanged: () => void }) {
   const [day, setDay] = useState(() => dayStart(new Date()));
   const [rows, setRows] = useState<Piece[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -268,14 +271,14 @@ function Returns({ pieces, file, shelf, onLink, refresh, onChanged }: { pieces: 
   const waiting = pieces.filter((p) => p.delta !== 0).length;
   return (
     <div className="space-y-4">
-      <Expected version={pieces} />
+      <Expected version={pieces} file={file} shelf={shelf} index={index} settings={settings} marks={marks} onMark={onMark} onSave={onSave} onHere={onHere} />
 
       <Card>
         <CardHeader><CardTitle>Meesho stock update</CardTitle></CardHeader>
         <CardContent className="space-y-4">
           <p className="text-sm text-muted-foreground">{waiting ? `${waiting} ${waiting === 1 ? "change is" : "changes are"} waiting, from every day so far.` : "No returned pieces are waiting."} In the same sheet, designs finished on the website go to 0, and phones that sold out go back to 1 while the website has the design.</p>
           {file.pending ? <UploadedBox file={file} onChanged={() => { setMade(null); onChanged(); }} />
-            : file.saved ? <Button className="h-12 w-full sm:w-auto" disabled={busy} onClick={() => void make()}>{busy ? <LoaderIcon className="mr-2 size-4 animate-spin" /> : <DownloadIcon className="mr-2 size-4" />} Download Meesho stock sheet</Button>
+            : file.saved ? <Button className="h-12 w-full sm:w-auto" disabled={busy || saving > 0} onClick={() => void make()}>{busy ? <LoaderIcon className="mr-2 size-4 animate-spin" /> : <DownloadIcon className="mr-2 size-4" />} Download Meesho stock sheet</Button>
               : file.saved === null ? <FilePicker file={file} busy={busy} onPick={(f) => void make(f)} /> : null}
           <AskSkus file={file} shelf={shelf} onLink={onLink} />
           {made && <PlanList plan={made.plan} sheet={made.sheet} shelf={shelf} />}
@@ -616,17 +619,29 @@ export function MeeshoDesk() {
   }, [keepLinks]);
   const load = useCallback(() => { refresh().catch((e) => setError(e?.message || "Could not load")); }, [refresh]);
   useEffect(load, [load]);
-  // A server left alone for a few minutes goes to sleep, and the next scan waits for it to start.
+  // The scan index asks the server every minute (scan-index.ts), which also keeps it awake.
   useEffect(() => {
-    const t = setInterval(() => { if (document.visibilityState === "visible") void desk("warm").catch(() => {}); }, 4 * 60_000);
     const back = () => { if (document.visibilityState === "visible") load(); };
     document.addEventListener("visibilitychange", back);
-    return () => { clearInterval(t); document.removeEventListener("visibilitychange", back); };
+    return () => document.removeEventListener("visibilitychange", back);
   }, [load]);
   const link = useCallback(async (links: Links) => {
     const r = await desk("saveLinks", { links });
     keepLinks(r.links, r.linksAt);
   }, [keepLinks]);
+  const index = useScanIndex();
+  const [marks, setMarks] = useState<Record<string, Mark | null>>({});
+  const mark = useCallback((awb: string, m: Mark | null) => setMarks((x) => ({ ...x, [awb]: m })), []);
+  const [refused, setRefused] = useState<Failed | null>(null);
+  const queue = useSaveQueue(
+    () => { load(); void index.refresh().catch(() => {}); },
+    (f) => { signal("bad"); setRefused(f); if (f.payload.awb && !/already scanned/i.test(f.error)) { mark(f.payload.awb, null); index.mark(returnKey(f.payload.awb, f.payload.orderNos), null); } },
+  );
+  const save: OnSave = (label, payload, count) => {
+    if (payload.awb) mark(payload.awb, { at: Date.now(), ...count });
+    queue.add(label, payload);
+  };
+  const [request, setRequest] = useState<{ awb: string; n: number } | null>(null);
   const file = useStockFile(desk, link);
   const shelf = useDesignStock();
 
@@ -637,6 +652,13 @@ export function MeeshoDesk() {
         <p className="mt-1 hidden text-sm text-muted-foreground md:block">Scan what came back, sell it again on Meesho and Clearance, and keep Meesho's stock right.</p>
       </div>
       {error && <div className="flex items-center gap-3 text-sm text-destructive">{error}<Button size="sm" variant="outline" onClick={load}>Try again</Button></div>}
+        {queue.failed.map((f) => (
+          <div key={f.id} role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-red-600 p-4 text-white">
+            <div className="min-w-0"><p className="text-lg font-bold">Not saved: {f.payload.awb || "no AWB"}</p><p className="break-all font-mono text-sm">{f.label}</p><p className="text-sm">{f.error}</p></div>
+            <div className="flex gap-2"><Button variant="outline" className="h-11 bg-white text-red-700" onClick={() => queue.retry(f)}>Try again</Button><Button variant="ghost" className="h-11 text-white" onClick={() => queue.dismiss(f)}>Remove</Button></div>
+          </div>
+        ))}
+        {queue.waiting > 0 && <p aria-live="polite" className="fixed bottom-3 left-3 z-40 rounded-full border bg-background px-3 py-1.5 text-xs font-semibold shadow">Saving {queue.waiting}…</p>}
         <Tabs value={tab} onValueChange={setTab} className="gap-4">
           {/* One row that slides on a phone. */}
           <TabsList className="h-auto w-full justify-start overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>button]:h-11 [&>button]:flex-none [&>button]:px-4 md:[&>button]:h-9 md:[&>button]:flex-1 md:[&>button]:px-2">
@@ -649,12 +671,12 @@ export function MeeshoDesk() {
             <TabsTrigger value="settings">Settings</TabsTrigger>
           </TabsList>
           {/* Stays alive behind the other tabs: a paired phone may be scanning. */}
-          <TabsContent value="scan" forceMount className="data-[state=inactive]:hidden"><ScanReturn clearanceOn={state.settings.clearanceOn} shelf={shelf} onLink={link} onSaved={load} /></TabsContent>
-          <TabsContent value="returns"><Returns pieces={state.pieces} file={file} shelf={shelf} onLink={link} refresh={refresh} onChanged={load} /></TabsContent>
-          <TabsContent value="labels"><Labels shelf={shelf} onLink={link} onSaved={load} /></TabsContent>
+          <TabsContent value="scan" forceMount className="data-[state=inactive]:hidden"><ScanReturn request={request} settings={state.settings} index={index} shelf={shelf} onLink={link} onSave={save} refused={refused} /></TabsContent>
+          <TabsContent value="returns"><Returns index={index} settings={state.settings} marks={marks} onMark={mark} onSave={save} saving={queue.waiting} pieces={state.pieces} file={file} shelf={shelf} onLink={link} refresh={refresh} onHere={(awb) => { setRequest({ awb, n: Date.now() }); setTab("scan"); window.scrollTo(0, 0); }} onChanged={load} /></TabsContent>
+          <TabsContent value="labels"><Labels shelf={shelf} onLink={link} onSaved={() => { load(); void index.refresh().catch(() => {}); }} /></TabsContent>
           <TabsContent value="pieces"><Pieces pieces={state.pieces} onChanged={load} /></TabsContent>
           <TabsContent value="shelf"><ShelfStock shelf={shelf} file={file} pieces={state.pieces} /></TabsContent>
-          <TabsContent value="sheet"><StockSheet pieces={state.pieces} fresh={fresh} file={file} shelf={shelf} onLink={link} linked={linked} onChanged={load} /></TabsContent>
+          <TabsContent value="sheet"><StockSheet pieces={state.pieces} fresh={fresh && !queue.waiting} file={file} shelf={shelf} onLink={link} linked={linked} onChanged={load} /></TabsContent>
           <TabsContent value="settings"><SettingsCard key={JSON.stringify(state.settings)} settings={state.settings} onSaved={load} /></TabsContent>
         </Tabs>
     </div>

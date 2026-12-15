@@ -10,7 +10,7 @@ import { db } from "@/lib/firebase-db";
  * needs no login (firestore.rules, meeshoScanners).
  */
 export type Scan = { act: "hello" | "find" | "good" | "damaged"; code: string; at: number };
-export type Answer = { code: string; state: "found" | "missing" | "returned" | "saved" | "error"; skus: string[]; name: string; text: string; at: number };
+export type Answer = { code: string; state: "found" | "missing" | "returned" | "saved" | "error"; skus: string[]; name: string; text: string; at: number; late?: boolean };
 const KEY = "skinly_meesho_scanner", HOURS = 12;
 const ref = (id: string) => doc(db, "meeshoScanners", id);
 export const isSession = (id: string) => /^[a-f0-9]{32}$/.test(id);

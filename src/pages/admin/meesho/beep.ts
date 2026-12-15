@@ -11,7 +11,7 @@ export function arm() {
     if (ctx.state !== "running") void ctx.resume();
   } catch { /* no sound on this device */ }
 }
-const TUNES = { read: [[1760, 0, 0.12], [1760, 0.16, 0.12]], saved: [[1175, 0, 0.12], [1760, 0.13, 0.22]], bad: [[220, 0, 0.45]] } as const;
+const TUNES = { tick: [[1320, 0, 0.07]], read: [[1760, 0, 0.12], [1760, 0.16, 0.12]], saved: [[1175, 0, 0.12], [1760, 0.13, 0.22]], bad: [[220, 0, 0.45]] } as const;
 export type Signal = keyof typeof TUNES;
 
 function flash(kind: Signal) {
@@ -22,10 +22,11 @@ function flash(kind: Signal) {
   d.animate([{ opacity: 0.75 }, { opacity: 0.75, offset: 0.35 }, { opacity: 0 }], { duration: kind === "bad" ? 900 : 550, easing: "ease-out" }).finished.then(done, done);
 }
 
+/** The camera or scanner has the code: at once, before anything is known about it. */
 export function signal(kind: Signal) {
   arm();
-  flash(kind);
-  navigator.vibrate?.(kind === "bad" ? [150, 80, 150] : 80);
+  if (kind !== "tick") flash(kind);
+  navigator.vibrate?.(kind === "bad" ? [150, 80, 150] : kind === "tick" ? 30 : 80);
   if (!ctx) return;
   for (const [hz, at, len] of TUNES[kind]) {
     const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + at;

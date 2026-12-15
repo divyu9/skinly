@@ -26,8 +26,8 @@ function idb<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest
     };
   });
 }
-const read = <T,>(key: string) => idb<T | undefined>("readonly", (s) => s.get(key));
-const write = (key: string, v: unknown) => idb<void>("readwrite", (s) => (v === null ? s.delete(key) : s.put(v, key)));
+export const read = <T,>(key: string) => idb<T | undefined>("readonly", (s) => s.get(key));
+export const write = (key: string, v: unknown) => idb<void>("readwrite", (s) => (v === null ? s.delete(key) : s.put(v, key)));
 
 /** Unpacking 23,000 listings takes a moment: done once per file, not at every tab. */
 let parsed: { blob: Blob; sheet: Promise<Sheet> } | null = null;
@@ -94,8 +94,10 @@ export function useStockFile(desk: Desk, link: (l: Links) => Promise<void>) {
     setPending(null);
   }, [pending, saved, desk]);
 
+  /** Meesho's product name for each SKU, from the saved file (none on a device without it). */
+  const productNames = useCallback(async () => (saved ? new Map((await parse(saved)).rows.map((r) => [r.sku, r.name])) : new Map<string, string>()), [saved]);
   const discard = useCallback(async () => { await write("pending", null); setPending(null); }, []);
-  return { saved, pending, ask, open, download, uploaded, discard };
+  return { saved, pending, ask, open, download, uploaded, discard, productNames };
 }
 export type StockFile = ReturnType<typeof useStockFile>;
 
