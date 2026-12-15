@@ -262,7 +262,7 @@ export type Plan = {
 /**
  * What to write in "YOUR STOCK COUNT" (it replaces Meesho's number, so it is
  * worked out from the file's own current count):
- *   a piece back from a return   current + 1
+ *   a piece back from a return   current + 1, but not past ready pieces + 1 (it may have been added by hand)
  *   one sold on Clearance        current − 1
  *   a finished design            0, plus any ready pieces of that exact SKU
  *   a restocked design           the number typed, plus its ready pieces
@@ -295,7 +295,12 @@ export function planSheet(sheet: Sheet, pieces: SheetPiece[], zero: string[], se
     if (row.design && zeros.has(row.design)) to = keep;
     // Nord CE 5G listings carry the wrong photo (Nov 2026): they are never restocked.
     else if (row.design && sets.has(row.design) && !/Nord-CE-5G$/i.test(row.sku)) to = sets.get(row.design)! + keep;
-    else if (delta.get(row.r)) to = Math.max(0, row.stock + delta.get(row.r)!);
+    else if (delta.get(row.r)) {
+      to = Math.max(0, row.stock + delta.get(row.r)!);
+      // A cut skin's listing never goes past its ready pieces + 1 from the shelf, unless it was higher already:
+      // the admin may have added the same return on Meesho by hand before it was scanned here.
+      if (parseSku(row.sku)) to = Math.min(to, Math.max(row.stock, keep + 1));
+    }
     else if (row.stock === 0 && refill.has(row.design) && canRefill(row.sku)) to = 1;
     // A worked-out count may be off by one, so its number is written even when it looks the same.
     if (to === null || (to === row.stock && !row.est)) continue;
