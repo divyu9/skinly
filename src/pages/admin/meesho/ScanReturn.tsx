@@ -21,7 +21,7 @@ type Line = {
   designEmpty?: boolean | null; clearancePrice?: number;
   condition: "good" | "damaged" | ""; clearance: boolean; meesho: boolean; price: string;
 };
-type Parcel = { awb: string; orderNos: string[]; returnedAt: number | null; ret?: Ret | null };
+type Parcel = { awb: string; orderNos: string[]; returnedAt: number | null; sentAgain?: boolean; ret?: Ret | null };
 const aboutReturn = (r?: Ret | null) => (r?.type === "customer" ? `Customer return${r.reason ? `: ${r.reason}` : ""}. Check it well.` : r?.type === "rto" ? "RTO: the customer never opened it." : "");
 const canClear = (l: Line) => l.known && !!l.listing && !!l.brand && !!l.model;
 const skuOf = (l: Line) => (l.qty > 1 ? `${l.sku} × ${l.qty}` : l.sku);
@@ -68,10 +68,10 @@ export function ScanReturn({ clearanceOn, shelf, onLink, onSaved }: { clearanceO
         return;
       }
       const ls: Line[] = r.lines.map(toLine);
-      setParcel({ awb: r.code, orderNos: r.orderNos, returnedAt: r.returned?.at || null, ret: r.ret });
+      setParcel({ awb: r.code, orderNos: r.orderNos, returnedAt: r.returned?.at || null, sentAgain: r.returned?.sentAgain, ret: r.ret });
       setLines(ls);
       signal(r.returned ? "bad" : "read");
-      if (fromPhone) host.answer({ code: c, state: r.returned ? "returned" : "found", skus: ls.map(skuOf), name: nameOf(ls[0]), text: r.returned ? `Scanned on ${when(r.returned.at)}. Not counted again.` : [aboutReturn(r.ret), "Is it sellable?"].filter(Boolean).join(" ") });
+      if (fromPhone) host.answer({ code: c, state: r.returned ? "returned" : "found", skus: ls.map(skuOf), name: nameOf(ls[0]), text: r.returned?.sentAgain ? "Marked as sent again. If it is here, press Undo on the computer in Returns, then scan it." : r.returned ? `Scanned on ${when(r.returned.at)}. Not counted again.` : [aboutReturn(r.ret), "Is it sellable?"].filter(Boolean).join(" ") });
     } catch (e: any) {
       bad(e?.message || "Could not look it up. Scan it again.");
       if (fromPhone) host.answer({ code: c, state: "error", skus: [], name: "", text: e?.message || "Could not look it up. Scan it again." });
@@ -177,8 +177,8 @@ export function ScanReturn({ clearanceOn, shelf, onLink, onSaved }: { clearanceO
         )}
         {(error || missing || parcel?.returnedAt) && (
           <div role="alert" className="space-y-3 rounded-xl bg-red-600 p-4 text-white">
-            <p className="flex items-center gap-2 text-xl font-bold"><TriangleAlertIcon className="size-7 shrink-0" /> {error ? "Not done" : missing ? "Not in the labels" : "Already scanned"}</p>
-            <p className="break-words">{error || (missing ? `${missing} is not in the uploaded labels. Scan the AWB barcode again, or type the SKU printed under Product Details.` : `This parcel was scanned on ${when(parcel!.returnedAt!)}. It is not counted again.`)}</p>
+            <p className="flex items-center gap-2 text-xl font-bold"><TriangleAlertIcon className="size-7 shrink-0" /> {error ? "Not done" : missing ? "Not in the labels" : parcel?.sentAgain ? "Marked as sent again" : "Already scanned"}</p>
+            <p className="break-words">{error || (missing ? `${missing} is not in the uploaded labels. Scan the AWB barcode again, or type the SKU printed under Product Details.` : parcel!.sentAgain ? "This parcel is marked as sent again for another order. If it is still here, press Undo next to it in Returns (scanned or sent), then scan it." : `This parcel was scanned on ${when(parcel!.returnedAt!)}. It is not counted again.`)}</p>
             {missing && (
               <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void addBySku(); }}>
                 <Input value={sku} onChange={(e) => setSku(e.target.value)} placeholder="GS5-M-76-Motorola-Edge-50-Fusion" autoCapitalize="characters" autoCorrect="off" spellCheck={false} className="h-12 bg-white font-mono text-black" aria-label="SKU on the label" />

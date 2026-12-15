@@ -247,9 +247,31 @@ async function expectedReturns() {
   return {
     list: ships.map((x) => {
       const s = seen.get(returnKey(x.awb, x.orderNos));
-      return { awb: x.awb, orderNo: x.orderNos?.[0] || "", skus: (x.lines || []).map((l: any) => (l.qty > 1 ? `${l.sku} × ${l.qty}` : l.sku)), ...x.ret, scanned: s ? { at: s.at, good: Number(s.good) || 0, damaged: Number(s.damaged) || 0 } : null };
+      return { awb: x.awb, orderNo: x.orderNos?.[0] || "", skus: (x.lines || []).map((l: any) => (l.qty > 1 ? `${l.sku} × ${l.qty}` : l.sku)), ...x.ret, scanned: s ? { at: s.at, good: Number(s.good) || 0, damaged: Number(s.damaged) || 0, sentAgain: s.sentAgain === true } : null };
     }),
   };
+}
+
+/**
+ * A return that was repacked for another order before it was ever scanned here:
+ * accounted for, but there is no piece to sell. `undo` puts it back on the list.
+ */
+async function markSentAgain(data: any, uid: string) {
+  const awb = cleanAwb(data?.awb);
+  const ship = awb ? ((await db().collection("meeshoShipments").doc(awb).get()).data() as any) : null;
+  if (!ship?.ret) throw new HttpsError("not-found", "That parcel is not in the returns list");
+  const ref = db().collection("meeshoReturns").doc(returnKey(ship.awb, ship.orderNos));
+  await db().runTransaction(async (tx) => {
+    const cur = (await tx.get(ref)).data() as any;
+    if (data?.undo === true) {
+      if (cur && !cur.sentAgain) throw new HttpsError("failed-precondition", "That parcel was scanned, so there is nothing to undo");
+      if (cur) tx.delete(ref);
+      return;
+    }
+    if (cur) throw new HttpsError("already-exists", cur.sentAgain ? "Already marked" : "That parcel was already scanned as a return");
+    tx.set(ref, { awb, orderNos: ship.orderNos || [], pieces: 0, good: 0, damaged: 0, sentAgain: true, at: Date.now(), by: uid });
+  });
+  return { ok: true };
 }
 
 async function importLabels(data: any, uid: string) {
@@ -340,7 +362,7 @@ async function lookup(data: any) {
   const s = snap.data() as any;
   const ret = (await db().collection("meeshoReturns").doc(returnKey(s.awb, s.orderNos)).get()).data() as any;
   return {
-    found: true, code: s.awb, orderNos: s.orderNos || [], returned: ret ? { at: ret.at } : null, ret: s.ret || null,
+    found: true, code: s.awb, orderNos: s.orderNos || [], returned: ret ? { at: ret.at, sentAgain: ret.sentAgain === true } : null, ret: s.ret || null,
     lines: await Promise.all((s.lines as any[]).map(async (l) => ({ ...l, ...(await describe(l.sku)) }))),
   };
 }
@@ -581,6 +603,7 @@ export const meeshoDesk = functionsV1.runWith({ memory: "1GB", timeoutSeconds: 1
     case "describe": return describe(cleanSku(data?.sku), String(data?.modelId || "") || undefined);
     case "saveReturn": return saveReturn(data, uid);
     case "returns": return returnsBetween(data);
+    case "sentAgain": return markSentAgain(data, uid);
     case "expected": return expectedReturns();
     case "packing": return packingList(data);
     case "sheetData": { const [codes, sold] = await Promise.all([emptyDesigns(), salesSince(data)]); return { codes, ...sold }; }
