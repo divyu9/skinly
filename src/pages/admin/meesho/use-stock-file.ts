@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { bringUpToDate, planSheet, readStockSheet, writeStockSheet, type Known, type Plan, type Sheet, type SheetPiece } from "./files.ts";
+import { bringUpToDate, linkByName, planSheet, readStockSheet, writeStockSheet, type Known, type Links, type Plan, type Sheet, type SheetPiece, type Unknown } from "./files.ts";
 
 /**
  * Meesho's inventory file, chosen once and kept in this browser (IndexedDB).
@@ -31,7 +31,8 @@ const write = (key: string, v: unknown) => idb<void>("readwrite", (s) => (v === 
 
 type Desk = (action: string, data?: Record<string, unknown>) => Promise<any>;
 
-export function useStockFile(desk: Desk) {
+export function useStockFile(desk: Desk, link: (l: Links) => Promise<void>) {
+  const [ask, setAsk] = useState<Unknown[]>([]);
   const [saved, setSaved] = useState<Saved | null | undefined>(undefined);
   const [pending, setPending] = useState<Pending | null>(null);
   useEffect(() => {
@@ -51,8 +52,12 @@ export function useStockFile(desk: Desk) {
     const times = [s.at, ...Object.values(s.known).map((k) => k.at)];
     const [sheet, d] = await Promise.all([readStockSheet(new File([s.blob], s.name)), desk("sheetData", { since: Math.min(...times) })]);
     if (f) { await write("file", s); setSaved(s); }
+    // SKUs that are only a number: linked by product name here, the rest asked on the page.
+    const byName = linkByName(sheet);
+    if (Object.keys(byName.found).length) await link(byName.found);
+    setAsk(byName.ask);
     return { sheet: bringUpToDate(sheet, s.at, s.known, d.sales), empty: d.codes };
-  }, [saved, desk]);
+  }, [saved, desk, link]);
 
   const download = useCallback(async (sheet: Sheet, plan: Plan) => {
     const url = URL.createObjectURL(await writeStockSheet(sheet, plan));
@@ -79,7 +84,7 @@ export function useStockFile(desk: Desk) {
   }, [pending, saved, desk]);
 
   const discard = useCallback(async () => { await write("pending", null); setPending(null); }, []);
-  return { saved, pending, open, download, uploaded, discard };
+  return { saved, pending, ask, open, download, uploaded, discard };
 }
 export type StockFile = ReturnType<typeof useStockFile>;
 

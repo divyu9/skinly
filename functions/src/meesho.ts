@@ -25,15 +25,19 @@ import { materialDemand, syncStockForDesign } from "./materials";
  * comes off the website's stock (settings/meesho.drawStock), as for an order
  * placed on goskinly.com.
  *
- *   meeshoShipments/{AWB}  { awb, lines: [{ sku, qty, orderNo }], orderNos[], returnAwb?, old? (not a new sale), createdAt }
+ *   meeshoShipments/{AWB}  { awb, lines: [{ sku, qty, orderNo }], orderNos[], returnAwb?, old? (not a new sale),
+ *                            page (file and page of the label), readyPieces[], createdAt }
  *   meeshoReturns/{AWB or order no}  one scanned parcel, so it can't be counted twice
  *   meeshoPieces/{id}  { sku, design, finish, brand, model, image, productId, status: ready | sold_meesho |
  *                        damaged | removed, meesho (offer it there), onMeesho (counted in the last sheet
  *                        uploaded), clearanceItemId, awb, orderNo, scannedAt }
+ *   meeshoLinks/skus   { json: {"878607436": ["M-96", "Realme C65"]} }: what a SKU that is only a number is
+ *                      (one document: there are ~2,200 of them). ["-", ""] means not a phone skin.
+ *   meeshoScanners/{id}  a phone paired as the computer's scanner; used by the browsers only (firestore.rules)
  *   settings/meesho    { clearanceOn, priceMatte, price3d, drawStock }
  *
- * All of it is read and written here only; firestore.rules has no rule for
- * these collections, so the client can't reach them.
+ * All but the scanners is read and written here only; firestore.rules has no
+ * rule for these collections, so the client can't reach them.
  */
 
 const DEFAULTS = { clearanceOn: true, drawStock: true, priceMatte: 99, price3d: 149 };
@@ -46,12 +50,38 @@ const cleanOrder = (v: unknown) => String(v ?? "").replace(/[^A-Za-z0-9_-]/g, ""
 const cleanSku = (v: unknown) => String(v ?? "").trim().replace(/\s+/g, " ").slice(0, 120);
 export const norm = (s: unknown) => String(s ?? "").toLowerCase().replace(/\+/g, "plus").replace(/[^a-z0-9]/g, "");
 
+/** Meesho gave some listings a bare number for a SKU; the admin (or the inventory file's product names) says what it is. */
+const isNumber = (sku: string) => /^\d{5,}$/.test(sku.trim());
+let links = new Map<string, [string, string]>();
+let linksAt = 0;
+const linksRef = () => db().collection("meeshoLinks").doc("skus");
+async function loadLinks() {
+  const d = (await linksRef().get()).data() as any;
+  links = new Map(Object.entries(JSON.parse(d?.json || "{}"))) as typeof links;
+  linksAt = Number(d?.updatedAt) || 0;
+}
+async function saveLinks(data: any) {
+  const add = Object.entries(data?.links || {}).slice(0, 5000)
+    .map(([sku, v]: [string, any]) => [cleanSku(sku), String(v?.[0] || "").trim().toUpperCase(), String(v?.[1] || "").trim().slice(0, 60)] as const)
+    .filter(([sku, design]) => isNumber(sku) && (design === "-" || /^[A-Z]{1,2}-\d{1,4}$/.test(design)));
+  if (!add.length) throw new HttpsError("invalid-argument", "Nothing to link");
+  await db().runTransaction(async (tx) => {
+    const cur = JSON.parse(((await tx.get(linksRef())).data() as any)?.json || "{}");
+    for (const [sku, design, device] of add) cur[sku] = [design, device];
+    tx.set(linksRef(), { json: JSON.stringify(cur), updatedAt: Date.now() });
+  });
+  await loadLinks();
+  return { ok: true, links: Object.fromEntries(links), linksAt };
+}
+
 /** "GS5-M-76-Motorola-Edge-50-Fusion" → design M-76, device "Motorola-Edge-50-Fusion". Null: not a skin of ours. */
-export function parseSku(sku: string): { design: string; device: string } | null {
-  const m = /^(?:(?:GS\d?|SK)-)?([A-Z]{1,2}-\d{1,4})-(.+)$/i.exec(sku.trim());
+export function parseSku(raw: string): { design: string; device: string } | null {
+  const l = links.get(raw.trim());
+  if (l) return l[0] === "-" ? null : { design: l[0], device: l[1] || "?" };
+  const m = /^(?:(?:GS\d?|SK)-)?([A-Z]{1,2}-\d{1,4})-(.+)$/i.exec(raw.trim());
   return m ? { design: m[1].toUpperCase(), device: m[2] } : null;
 }
-const sameKey = (sku: string) => { const p = parseSku(sku); return p ? `${p.design}|${norm(p.device)}` : norm(sku); };
+const sameKey = (sku: string) => { const p = parseSku(sku); return p && p.device !== "?" ? `${p.design}|${norm(p.device)}` : norm(sku); };
 
 type Model = { id: string; brand: string; model: string };
 const BRANDS = ["Samsung", "iQOO", "One Plus", "Infinix", "Tecno", "Honor", "Oppo", "Motorola", "Xiaomi", "HUAWEI", "HMD", "Vivo", "Poco",
@@ -143,7 +173,7 @@ async function settings() {
 /** What a SKU is: design, phone, picture on that phone, listing and prices. */
 async function describe(sku: string, modelId?: string) {
   const p = parseSku(sku);
-  if (!p) return { sku, design: "", name: "", finish: "", brand: "", model: "", image: "", candidates: [] as Model[], known: false };
+  if (!p) return { sku, design: "", name: "", finish: "", brand: "", model: "", image: "", candidates: [] as Model[], known: false, ask: isNumber(sku) && !links.has(sku.trim()) };
   const [all, stock, set] = await Promise.all([deviceOf(p.device), stockOf(p.design), settings()]);
   const picked = modelId ? all.find((m) => m.id === modelId) : undefined;
   const one = picked || (all.length === 1 ? all[0] : undefined);
@@ -203,14 +233,18 @@ async function importLabels(data: any, uid: string) {
   const recordOnly = data?.recordOnly === true;
   const returnAwb = data?.source === "returns_report";
   const labels = new Map<string, Array<{ sku: string; qty: number; orderNo: string }>>();
+  const pages = new Map<string, string>();
   for (const r of rows) {
     const awb = cleanAwb(r?.awb);
     const lines = (Array.isArray(r?.lines) ? r.lines : []).map((l: any) => ({
       sku: cleanSku(l?.sku), qty: Math.max(1, Math.min(50, Math.floor(Number(l?.qty) || 1))), orderNo: cleanOrder(l?.orderNo),
     })).filter((l: any) => l.sku);
-    if (awb.length >= 8 && lines.length) labels.set(awb, lines);
+    if (awb.length >= 8 && lines.length) { labels.set(awb, lines); pages.set(awb, String(r?.page || "").slice(0, 160)); }
   }
   if (!labels.size) throw new HttpsError("invalid-argument", "No label with an AWB and a SKU was found");
+
+  const ask = [...new Set([...labels.values()].flat().map((l) => l.sku).filter((x) => isNumber(x) && !links.has(x)))];
+  if (ask.length) throw new HttpsError("failed-precondition", `Say what these SKUs are first: ${ask.slice(0, 5).join(", ")}`);
 
   let added = 0, already = 0;
   const use: Array<{ awb: string; orderNo: string; sku: string; piece: string; image: string }> = [];
@@ -220,7 +254,7 @@ async function importLabels(data: any, uid: string) {
   for (const [awb, lines] of labels) {
     const ref = db().collection("meeshoShipments").doc(awb);
     try {
-      await ref.create({ awb, lines, orderNos: lines.map((l) => l.orderNo).filter(Boolean), ...(returnAwb ? { returnAwb: true } : {}), ...(recordOnly ? { old: true } : {}), createdAt: Date.now(), createdBy: uid });
+      await ref.create({ awb, lines, orderNos: lines.map((l) => l.orderNo).filter(Boolean), ...(returnAwb ? { returnAwb: true } : {}), ...(recordOnly ? { old: true } : {}), page: pages.get(awb) || "", createdAt: Date.now(), createdBy: uid });
     } catch (e: any) {
       // Uploaded before (gRPC 6 = already exists): its ready piece was decided then.
       if (e?.code !== 6) throw e;
@@ -394,6 +428,43 @@ async function returnsBetween(data: any) {
 }
 
 /**
+ * The packing list for a day's labels: for each parcel, what to take from the
+ * returned pieces and what to cut new. Kept on the server so the packer's
+ * phone shows the list that was uploaded on the computer.
+ */
+async function packingList(data: any) {
+  const from = Number(data?.from), to = Number(data?.to);
+  if (!(from > 0) || !(to > from) || to - from > 2 * 86400_000) throw new HttpsError("invalid-argument", "Choose a day");
+  const ships = (await db().collection("meeshoShipments").where("createdAt", ">=", from).where("createdAt", "<", to).limit(1000).get())
+    .docs.map((d) => d.data() as any).filter((x) => !x.old && !x.returnAwb);
+  const ids = [...new Set<string>(ships.flatMap((x) => x.readyPieces || []))];
+  const pieces = new Map<string, any>();
+  for (let i = 0; i < ids.length; i += 300) {
+    (await db().getAll(...ids.slice(i, i + 300).map((id) => db().collection("meeshoPieces").doc(id)))).forEach((d) => { if (d.exists) pieces.set(d.id, d.data()); });
+  }
+  return {
+    parcels: ships.sort((a, b) => a.createdAt - b.createdAt || String(a.page).localeCompare(String(b.page), "en", { numeric: true })).map((x) => {
+      const left = (x.readyPieces || []).map((id: string) => pieces.get(id)).filter(Boolean);
+      return {
+        awb: x.awb, page: x.page || "",
+        lines: (x.lines || []).map((l: any) => {
+          const mine: any[] = [];
+          for (let n = 0; n < (Number(l.qty) || 1); n++) {
+            const i = left.findIndex((p: any) => sameKey(p.sku) === sameKey(l.sku));
+            if (i < 0) break;
+            mine.push(left.splice(i, 1)[0]);
+          }
+          return {
+            sku: l.sku, qty: Number(l.qty) || 1, orderNo: l.orderNo || "", design: parseSku(l.sku)?.design || "",
+            returned: mine.map((p) => ({ name: p.name || "", brand: p.brand || "", model: p.model || "", image: p.image || "", awb: p.awb || "", scannedAt: p.scannedAt })),
+          };
+        }),
+      };
+    }),
+  };
+}
+
+/**
  * Meesho sales since a moment, from the labels uploaded after it: the page
  * keeps one inventory file and works out today's count from these, so a fresh
  * file isn't needed every day.
@@ -465,13 +536,20 @@ async function zeroWebsite(data: any) {
 
 export const meeshoDesk = onCall(async (data: any, context: any) => {
   const { uid } = await requireAdmin(context);
+  await loadLinks();
   switch (String(data?.action || "")) {
-    case "state": { const [pieces, set] = await Promise.all([readPieces(), settings()]); return { pieces, settings: set }; }
+    case "state": {
+      const [pieces, set] = await Promise.all([readPieces(), settings()]);
+      // ~130 KB: sent only when the page doesn't have this version.
+      return { pieces, settings: set, linksAt, ...(Number(data?.linksAt) === linksAt ? {} : { links: Object.fromEntries(links) }) };
+    }
+    case "saveLinks": return saveLinks(data);
     case "importLabels": return importLabels(data, uid);
     case "lookup": return lookup(data);
     case "describe": return describe(cleanSku(data?.sku), String(data?.modelId || "") || undefined);
     case "saveReturn": return saveReturn(data, uid);
     case "returns": return returnsBetween(data);
+    case "packing": return packingList(data);
     case "sheetData": { const [codes, sold] = await Promise.all([emptyDesigns(), salesSince(data)]); return { codes, ...sold }; }
     case "sheetUploaded": return sheetUploaded(data);
     case "removePiece": return removePiece(data);

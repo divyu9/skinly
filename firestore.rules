@@ -268,6 +268,20 @@ service cloud.firestore {
     match /backups/{id}                 { allow read: if isAdmin(); allow write: if false; }
     match /emailUsecaseTemplates/{id}   { allow read, write: if isAdmin(); }
     match /mediaLibrary/{id}            { allow read, write: if isAdmin(); }
+    // Admin › Meesho: a phone paired as the computer's barcode scanner. The id
+    // is a random 128-bit secret shown only as a QR code, so the phone needs no
+    // login: it can read its own session and send a scanned code, nothing else.
+    match /meeshoScanners/{id} {
+      allow get: if true;
+      allow list, create, delete: if isAdmin();
+      allow update: if isAdmin() || (
+                       resource.data.expiresAt > request.time.toMillis()
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['scan'])
+                    && request.resource.data.scan.keys().hasOnly(['act', 'code', 'at'])
+                    && request.resource.data.scan.act in ['hello', 'find', 'good', 'damaged']
+                    && request.resource.data.scan.code is string && request.resource.data.scan.code.size() <= 40
+                    && request.resource.data.scan.at is number);
+    }
     // Admin › Resources: printable guides uploaded for packing.
     match /adminResources/{id}          { allow read, write: if isAdmin(); }
     match /uploadJobs/{id}              { allow read, write: if isAdmin(); }

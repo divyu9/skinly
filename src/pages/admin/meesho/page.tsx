@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { CameraIcon, CheckCircle2Icon, ChevronLeftIcon, ChevronRightIcon, DownloadIcon, ImageOffIcon, LoaderIcon, ScanLineIcon, TrashIcon, UploadIcon } from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, LoaderIcon, ScanLineIcon, TrashIcon } from "lucide-react";
 import { Authenticated, AuthLoading, Unauthenticated } from "@/lib/firebase-hooks";
 import { AdminLayout } from "@/components/admin-layout.tsx";
 import { SignInButton } from "@/components/ui/signin.tsx";
@@ -11,25 +11,22 @@ import { Label as FieldLabel } from "@/components/ui/label.tsx";
 import { Checkbox } from "@/components/ui/checkbox.tsx";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card.tsx";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs.tsx";
-import { sizedImage } from "@/lib/image-cdn";
-import { compareStock, planSheet, readLabelPdf, readReturnsCsv, type Label, type Plan, type Sheet } from "./files.ts";
-import { finishedOnSale, planAll, tidyCode, useStockFile, type StockFile } from "./use-stock-file.ts";
-import { useDesignStock, type Shelf } from "./use-design-stock.ts";
-import { arm, beep } from "./beep.ts";
 import { loadCatalogue } from "@/lib/catalogue.ts";
 import { searchRows } from "@/lib/search-match";
-import { Scanner } from "./Scanner.tsx";
+import { desk, DropZone, fail, Photo, when } from "./common.tsx";
+import { compareStock, isLinked, linkByName, planSheet, readLabelPdf, readName, readReturnsCsv, setLinks, type Label, type Links, type Plan, type Sheet, type Unknown } from "./files.ts";
+import { finishedOnSale, planAll, tidyCode, useStockFile, type StockFile } from "./use-stock-file.ts";
+import { useDesignStock, type Shelf } from "./use-design-stock.ts";
+import { LinkSku } from "./LinkSku.tsx";
+import { PackingList } from "./PackingList.tsx";
+import { ScanReturn } from "./ScanReturn.tsx";
 
 /**
  * Admin › Meesho (functions/src/meesho.ts): the day's labels in, returned
  * parcels scanned, sellable pieces on Meesho's stock sheet and on Clearance.
+ * Scanning is done on a phone, or on the computer with a phone as its scanner
+ * (remote.ts); labels and sheets on the computer.
  */
-async function desk(action: string, data: Record<string, unknown> = {}) {
-  const [{ functions }, { httpsCallable }] = await Promise.all([import("@/lib/firebase"), import("firebase/functions")]);
-  return (await httpsCallable(functions, "meeshoDesk", { timeout: 120_000 })({ action, ...data })).data as any;
-}
-const fail = (e: any) => toast.error(e?.message || "Something went wrong");
-
 type Piece = {
   id: string; sku: string; design: string; name: string; brand: string; model: string; image: string; awb: string; orderNo: string;
   scannedAt: number; status: string; meesho: boolean; onMeesho: boolean; want: boolean; delta: number; soldAwb: string;
@@ -37,203 +34,24 @@ type Piece = {
 };
 type Settings = { clearanceOn: boolean; drawStock: boolean; priceMatte: number; price3d: number };
 type State = { pieces: Piece[]; settings: Settings };
-type Line = {
-  sku: string; qty: number; design: string; name: string; finish: string; brand: string; model: string; modelId?: string; image: string;
-  candidates: Array<{ id: string; brand: string; model: string }>; known: boolean; listing?: { productId: string } | null;
-  designEmpty?: boolean | null; clearancePrice?: number;
-  condition: "good" | "damaged" | ""; clearance: boolean; meesho: boolean; price: string;
-};
-
-function Photo({ src, className = "size-16" }: { src?: string; className?: string }) {
-  return src
-    ? <img src={sizedImage(src, 480)} alt="" className={`${className} shrink-0 rounded-lg border bg-muted object-contain`} />
-    : <span className={`${className} grid shrink-0 place-items-center rounded-lg border bg-muted`}><ImageOffIcon className="size-5 text-muted-foreground" /></span>;
-}
-const when = (t: number) => new Date(t).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
-
-const canClear = (l: Line) => l.known && !!l.listing && !!l.brand && !!l.model;
-
-// ── Scan a return ───────────────────────────────────────────────────────────
-
-function ScanReturn({ settings, onSaved }: { settings: Settings; onSaved: () => void }) {
-  const [code, setCode] = useState("");
-  const [camera, setCamera] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [parcel, setParcel] = useState<{ awb: string; orderNos: string[]; returnedAt: number | null } | null>(null);
-  const [lines, setLines] = useState<Line[]>([]);
-  const [missing, setMissing] = useState("");
-  const [sku, setSku] = useState("");
-  const [saved, setSaved] = useState<{ skus: string[]; good: number; damaged: number; clearance: number } | null>(null);
-  // Scanning with the phone: the camera opens again for the next parcel.
-  const byCamera = useRef(false);
-  // Input takes no ref, so the form does: a USB scanner types into whatever has the focus.
-  const form = useRef<HTMLFormElement>(null);
-
-  const toLine = useCallback((l: any): Line => {
-    const base = { ...l, qty: Number(l.qty) || 1, condition: "" as const, meesho: true, price: String(l.clearancePrice || ""), clearance: false };
-    return { ...base, clearance: settings.clearanceOn && canClear(base) };
-  }, [settings.clearanceOn]);
-
-  const reset = () => { setParcel(null); setLines([]); setMissing(""); setSku(""); setCode(""); if (byCamera.current) setCamera(true); else setTimeout(() => form.current?.querySelector("input")?.focus(), 50); };
-
-  const find = async (raw: string) => {
-    const c = raw.trim();
-    if (!c || busy) return;
-    setCamera(false); setSaved(null); setBusy(true); setParcel(null); setLines([]); setMissing(""); setCode(c);
-    try {
-      const r = await desk("lookup", { code: c });
-      if (!r.found) { beep("bad"); setMissing(r.code); return; }
-      beep(r.returned ? "bad" : "read");
-      setParcel({ awb: r.code, orderNos: r.orderNos, returnedAt: r.returned?.at || null });
-      setLines(r.lines.map(toLine));
-    } catch (e) { beep("bad"); fail(e); } finally { setBusy(false); }
-  };
-
-  const addBySku = async () => {
-    if (!sku.trim() || busy) return;
-    setBusy(true);
-    try {
-      const l = toLine({ qty: 1, ...(await desk("describe", { sku })) });
-      setParcel({ awb: missing, orderNos: [], returnedAt: null });
-      setLines([l]);
-      setMissing("");
-    } catch (e) { fail(e); } finally { setBusy(false); }
-  };
-
-  const patch = (i: number, p: Partial<Line>) => setLines((ls) => ls.map((l, n) => (n === i ? { ...l, ...p } : l)));
-  const pickModel = async (i: number, modelId: string) => {
-    if (!modelId) return;
-    setBusy(true);
-    try {
-      const d = toLine({ ...(await desk("describe", { sku: lines[i].sku, modelId })), qty: lines[i].qty });
-      patch(i, { ...d, condition: lines[i].condition, meesho: lines[i].meesho });
-    } catch (e) { fail(e); } finally { setBusy(false); }
-  };
-
-  const save = async () => {
-    if (!parcel || busy) return;
-    if (lines.some((l) => !l.condition)) { toast.error("Choose Sellable or Damaged for every item"); return; }
-    setBusy(true);
-    try {
-      const r = await desk("saveReturn", {
-        awb: parcel.awb, orderNos: parcel.orderNos,
-        lines: lines.map((l) => ({ sku: l.sku, qty: l.qty, modelId: l.modelId, condition: l.condition, meesho: l.meesho, clearance: l.clearance, price: Number(l.price) })),
-      });
-      beep("saved");
-      setSaved({ skus: lines.map((l) => (l.qty > 1 ? `${l.sku} × ${l.qty}` : l.sku)), good: r.good, damaged: r.damaged, clearance: r.clearance });
-      reset();
-      onSaved();
-    } catch (e) { beep("bad"); fail(e); } finally { setBusy(false); }
-  };
-
-  return (
-    <Card>
-      <CardHeader><CardTitle>Scan a returned parcel</CardTitle></CardHeader>
-      <CardContent className="space-y-4">
-        {saved && (
-          <div role="status" className="rounded-xl bg-[#1b7462] p-4 text-white">
-            <p className="flex items-center gap-2 text-xl font-bold"><CheckCircle2Icon className="size-6 shrink-0" /> Added to returns</p>
-            {saved.skus.map((x, i) => <p key={i} className="mt-1 break-all font-mono text-2xl font-bold leading-tight">{x}</p>)}
-            <p className="mt-2 text-sm">{[saved.good ? `${saved.good} sellable` : "", saved.damaged ? `${saved.damaged} damaged` : "", saved.clearance ? `${saved.clearance} on Clearance` : ""].filter(Boolean).join(" · ")}</p>
-          </div>
-        )}
-        {parcel && !parcel.returnedAt && lines.length > 0 && (
-          <div role="status" className="rounded-xl border-2 border-[#1b7462] bg-[#1b7462]/10 p-4">
-            <p className="text-sm font-semibold">Scanned{parcel.awb ? ` ${parcel.awb}` : ""}. Choose the condition and save.</p>
-            {lines.map((l, i) => <p key={i} className="mt-1 break-all font-mono text-2xl font-bold leading-tight">{l.sku}{l.qty > 1 ? ` × ${l.qty}` : ""}</p>)}
-          </div>
-        )}
-        {camera ? <Scanner onCode={(c) => void find(c)} onClose={() => { byCamera.current = false; setCamera(false); }} /> : (
-          <form ref={form} className="flex gap-2" onSubmit={(e) => { e.preventDefault(); arm(); byCamera.current = false; void find(code); }}>
-            <Input autoFocus value={code} onChange={(e) => setCode(e.target.value)} placeholder="Scan or type the AWB or order number" className="h-12 font-mono" aria-label="AWB or order number" />
-            <Button type="submit" className="h-12" disabled={busy || !code.trim()}>{busy ? <LoaderIcon className="size-4 animate-spin" /> : "Find"}</Button>
-            <Button type="button" variant="outline" className="h-12" onClick={() => { arm(); byCamera.current = true; setSaved(null); setCamera(true); }} aria-label="Scan with the camera"><CameraIcon className="size-5" /></Button>
-          </form>
-        )}
-
-        {missing && (
-          <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-950">
-            <p className="text-sm font-semibold">{missing} is not in the uploaded labels.</p>
-            <p className="text-sm">Type the SKU printed on the label under Product Details.</p>
-            <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void addBySku(); }}>
-              <Input value={sku} onChange={(e) => setSku(e.target.value)} placeholder="GS5-M-76-Motorola-Edge-50-Fusion" className="bg-white font-mono" aria-label="SKU on the label" />
-              <Button type="submit" disabled={busy || !sku.trim()}>Use SKU</Button>
-            </form>
-          </div>
-        )}
-
-        {parcel?.returnedAt && (
-          <p className="rounded-xl border border-destructive/40 bg-destructive/5 p-4 text-sm font-semibold text-destructive">
-            This parcel was already scanned on {when(parcel.returnedAt)}. It is not counted again.
-          </p>
-        )}
-
-        {parcel && !parcel.returnedAt && lines.map((l, i) => (
-          <div key={i} className="space-y-3 rounded-xl border-2 p-4">
-            <div className="flex gap-4">
-              <Photo src={l.image} className="size-28" />
-              <div className="min-w-0 space-y-1">
-                <p className="text-lg font-bold leading-tight">{l.name || l.sku}</p>
-                {l.model && <p className="font-semibold">{l.brand} {l.model}</p>}
-                {l.finish && <p className="text-sm text-muted-foreground">{l.finish} · Qty {l.qty}</p>}
-              </div>
-            </div>
-            {l.candidates.length > 0 && (
-              <label className="block text-sm font-medium">This SKU fits more than one phone. Which one is it?
-                <select className="mt-1 block h-10 w-full rounded-md border bg-background px-2" value="" onChange={(e) => void pickModel(i, e.target.value)}>
-                  <option value="">Choose</option>
-                  {l.candidates.map((m) => <option key={m.id} value={m.id}>{m.brand} {m.model}</option>)}
-                </select>
-              </label>
-            )}
-            <div className="grid grid-cols-2 gap-2">
-              <Button type="button" variant={l.condition === "good" ? "default" : "outline"} className="h-12" onClick={() => patch(i, { condition: "good" })}>Sellable</Button>
-              <Button type="button" variant={l.condition === "damaged" ? "destructive" : "outline"} className="h-12" onClick={() => patch(i, { condition: "damaged" })}>Damaged</Button>
-            </div>
-            {l.condition === "good" && (
-              <div className="space-y-2 text-sm">
-                <label className="flex items-center gap-2"><Checkbox checked={l.meesho} onCheckedChange={(v) => patch(i, { meesho: v === true })} /> Add to the Meesho stock sheet</label>
-                <div className="flex flex-wrap items-center gap-2">
-                  <label className="flex items-center gap-2">
-                    <Checkbox checked={l.clearance} disabled={!canClear(l)} onCheckedChange={(v) => patch(i, { clearance: v === true })} /> Put on Clearance at ₹
-                  </label>
-                  <Input value={l.price} onChange={(e) => patch(i, { price: e.target.value.replace(/\D/g, "") })} disabled={!l.clearance} inputMode="numeric" className="h-9 w-20" aria-label="Clearance price" />
-                </div>
-                {!canClear(l) && <p className="text-muted-foreground">{!l.known ? "Not a phone skin of ours, so it can't go on Clearance from here." : !l.model ? "Clearance needs the phone model." : "This design has no phone skin listing on the website."}</p>}
-                {l.designEmpty && l.meesho && l.clearance && (
-                  <p className="rounded-lg bg-amber-50 p-2 text-amber-900">{l.design} is finished. If this piece sells in both places, one order has to be cancelled. Untick one to be safe.</p>
-                )}
-              </div>
-            )}
-          </div>
-        ))}
-
-        {parcel && (
-          <div className="flex gap-2">
-            {!parcel.returnedAt && <Button className="h-12 flex-1" disabled={busy || lines.some((l) => !l.condition)} onClick={() => void save()}>{busy ? "Saving…" : "Save return"}</Button>}
-            <Button variant="outline" className="h-12" disabled={busy} onClick={reset}>{parcel.returnedAt ? "Scan next" : "Cancel"}</Button>
-          </div>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
 
 // ── Labels ──────────────────────────────────────────────────────────────────
 
-function Labels({ onSaved }: { onSaved: () => void }) {
+function Labels({ shelf, onLink, onSaved }: { shelf: Shelf; onLink: (l: Links) => Promise<void>; onSaved: () => void }) {
   const [labels, setLabels] = useState<Label[]>([]);
   const [source, setSource] = useState<"labels" | "returns_report">("labels");
   const [old, setOld] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [use, setUse] = useState<Array<{ awb: string; sku: string; orderNo: string; image: string }>>([]);
+  const [version, setVersion] = useState(0);
   const [drawn, setDrawn] = useState<Array<{ code: string; unit: string; before: number; after: number }>>([]);
   const bad = labels.filter((l) => !l.awb || !l.lines.length);
   const good = labels.filter((l) => l.awb && l.lines.length);
+  // SKUs that are only a number, and nobody has said yet what they are.
+  const ask = new Map<string, { title: string; device: string }>();
+  for (const l of good) for (const x of l.lines) if (!isLinked(x.sku)) ask.set(x.sku, readName(l.title || ""));
 
   const choose = async (files: File[]) => {
-    if (!files.length) return;
-    setBusy(true); setUse([]); setDrawn([]);
+    setBusy(true); setDrawn([]);
     try {
       const csv = files.filter((f) => /\.csv$/i.test(f.name)), pdf = files.filter((f) => /\.pdf$/i.test(f.name));
       if (csv.length && pdf.length) throw new Error("Choose label PDFs or the returns CSV, not both together");
@@ -249,77 +67,69 @@ function Labels({ onSaved }: { onSaved: () => void }) {
   const save = async () => {
     setBusy(true);
     let added = 0, already = 0;
-    const pieces: typeof use = [];
     try {
       for (let i = 0; i < good.length; i += 50) {
-        const r = await desk("importLabels", { labels: good.slice(i, i + 50).map(({ awb, lines }) => ({ awb, lines })), recordOnly: old, source });
-        added += r.added; already += r.already; pieces.push(...r.use);
-        setUse([...pieces]);
+        const r = await desk("importLabels", { labels: good.slice(i, i + 50).map(({ awb, lines, page }) => ({ awb, lines, page })), recordOnly: old, source });
+        added += r.added; already += r.already;
         if (r.stock?.taken?.length) setDrawn((d) => [...d, ...r.stock.taken]);
         if (r.stockError) toast.error(r.stockError);
       }
       toast.success(`${added} saved${already ? `, ${already} were already here` : ""}`);
       setLabels([]);
-    } catch (e) { fail(e); } finally { setBusy(false); onSaved(); }
+    } catch (e) { fail(e); } finally { setBusy(false); setVersion((v) => v + 1); onSaved(); }
   };
 
   return (
-    <Card>
-      <CardHeader><CardTitle>Upload labels</CardTitle></CardHeader>
-      <CardContent className="space-y-4">
-        <p className="text-sm text-muted-foreground">Upload the label PDFs you download from Meesho each day. Only the AWB, SKU, quantity and order number are saved. The returns report (CSV) also works, for returns that carry a new AWB.</p>
-        <label className="flex cursor-pointer flex-col items-center gap-2 rounded-xl border-2 border-dashed p-8 text-center hover:bg-muted/50">
-          {busy ? <LoaderIcon className="size-6 animate-spin" /> : <UploadIcon className="size-6" />}
-          <span className="font-semibold">Choose label PDFs or the returns CSV</span>
-          <input type="file" multiple accept=".pdf,.csv" className="sr-only" disabled={busy} onChange={(e) => { const f = [...(e.target.files || [])]; e.target.value = ""; void choose(f); }} />
-        </label>
+    <div className="space-y-4">
+      <Card>
+        <CardHeader><CardTitle>Upload labels</CardTitle></CardHeader>
+        <CardContent className="space-y-4">
+          <p className="text-sm text-muted-foreground">Upload the label PDFs you download from Meesho each day. Only the AWB, SKU, quantity and order number are saved. The returns report (CSV) also works, for returns that carry a new AWB.</p>
+          <DropZone accept=".pdf,.csv" multiple busy={busy} onFiles={(f) => void choose(f)}>
+            <span className="font-semibold">Choose label PDFs or the returns CSV</span>
+            <span className="hidden text-xs text-muted-foreground md:block">or drop them here</span>
+          </DropZone>
 
-        {use.length > 0 && (
-          <div className="space-y-3 rounded-xl border-2 border-brand bg-brand/5 p-4">
-            <p className="font-bold">Send the ready piece for {use.length === 1 ? "this order" : `these ${use.length} orders`}. Don't cut a new one.</p>
-            {use.map((u, i) => (
-              <div key={i} className="flex items-center gap-3 text-sm">
-                <Photo src={u.image} />
-                <div className="min-w-0"><p className="break-all font-mono font-semibold">{u.sku}</p><p className="text-muted-foreground">AWB {u.awb}</p></div>
+          {labels.length > 0 && (
+            <div className="space-y-3">
+              <p className="text-sm font-semibold">{good.length} read{bad.length ? `, ${bad.length} could not be read` : ""}</p>
+              {bad.map((l, i) => <p key={i} className="text-sm text-destructive">{l.page}: no {!l.awb ? "AWB" : "SKU"} found</p>)}
+              {[...ask].map(([sku, n]) => <LinkSku key={sku} unknown={{ title: n.title, skus: [{ sku, device: n.device }] }} shelf={shelf} onLink={onLink} />)}
+              <div className="max-h-72 divide-y overflow-y-auto rounded-lg border">
+                {good.map((l, i) => (
+                  <div key={i} className="px-3 py-2 text-sm">
+                    <span className="font-mono font-semibold">{l.awb}</span>
+                    {l.lines.map((x, n) => <span key={n} className="block break-all font-mono text-xs text-muted-foreground">{x.sku}{x.qty > 1 ? ` × ${x.qty}` : ""}</span>)}
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        )}
+              {source === "labels" && (
+                <label className="flex items-start gap-2 text-sm"><Checkbox className="mt-0.5" checked={old} onCheckedChange={(v) => setOld(v === true)} /> These are old orders, already shipped. Only remember their AWBs: no ready pieces and no stock are used for them.</label>
+              )}
+              <div className="flex gap-2">
+                <Button className="h-11" disabled={busy || !good.length || ask.size > 0} onClick={() => void save()}>{busy ? "Saving…" : `Save ${good.length}`}</Button>
+                <Button className="h-11" variant="outline" disabled={busy} onClick={() => setLabels([])}>Cancel</Button>
+              </div>
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
-        {drawn.length > 0 && (
-          <div className="rounded-xl border-2 p-4 text-sm">
-            <p className="mb-2 font-bold">Taken off the website's stock</p>
+      <PackingList version={version} />
+
+      {drawn.length > 0 && (
+        <Card>
+          <CardHeader><CardTitle>Taken off the website's stock</CardTitle></CardHeader>
+          <CardContent className="text-sm">
             {drawn.map((d, i) => (
               <p key={i} className={d.after <= 0 ? "font-semibold text-destructive" : ""}>
                 <span className="font-mono">{d.code}</span>: {d.before} → {d.after} {d.unit === "sheets" ? "sheets" : "m"}{d.after <= 0 ? " (finished: the next Meesho sheet sets it to 0)" : ""}
               </p>
             ))}
-          </div>
-        )}
-
-        {labels.length > 0 && (
-          <div className="space-y-3">
-            <p className="text-sm font-semibold">{good.length} read{bad.length ? `, ${bad.length} could not be read` : ""}</p>
-            {bad.map((l, i) => <p key={i} className="text-sm text-destructive">{l.page}: no {!l.awb ? "AWB" : "SKU"} found</p>)}
-            <div className="max-h-72 divide-y overflow-y-auto rounded-lg border">
-              {good.map((l, i) => (
-                <div key={i} className="px-3 py-2 text-sm">
-                  <span className="font-mono font-semibold">{l.awb}</span>
-                  {l.lines.map((x, n) => <span key={n} className="block break-all font-mono text-xs text-muted-foreground">{x.sku}{x.qty > 1 ? ` × ${x.qty}` : ""}</span>)}
-                </div>
-              ))}
-            </div>
-            {source === "labels" && (
-              <label className="flex items-start gap-2 text-sm"><Checkbox className="mt-0.5" checked={old} onCheckedChange={(v) => setOld(v === true)} /> These are old orders, already shipped. Only remember their AWBs: no ready pieces and no stock are used for them.</label>
-            )}
-            <div className="flex gap-2">
-              <Button disabled={busy || !good.length} onClick={() => void save()}>{busy ? "Saving…" : `Save ${good.length}`}</Button>
-              <Button variant="outline" disabled={busy} onClick={() => setLabels([])}>Cancel</Button>
-            </div>
-          </div>
-        )}
-      </CardContent>
-    </Card>
+          </CardContent>
+        </Card>
+      )}
+    </div>
   );
 }
 
@@ -406,24 +216,38 @@ function UploadedBox({ file, onChanged }: { file: StockFile; onChanged: () => vo
   );
 }
 
+/** Listings whose SKU is only a number and whose name settles nothing: they are left out of every sheet until answered. */
+function AskSkus({ file, shelf, onLink }: { file: StockFile; shelf: Shelf; onLink: (l: Links) => Promise<void> }) {
+  const [all, setAll] = useState(false);
+  const ask = file.ask.filter((u) => u.skus.some((x) => !isLinked(x.sku)));
+  if (!ask.length) return null;
+  return (
+    <div className="space-y-3">
+      <p className="text-sm font-semibold">{ask.length} {ask.length === 1 ? "question" : "questions"} about SKUs that are only numbers. Their stock isn't changed until you answer.</p>
+      {(all ? ask : ask.slice(0, 2)).map((u) => <LinkSku key={u.title} unknown={u} shelf={shelf} onLink={onLink} />)}
+      {!all && ask.length > 2 && <Button variant="outline" className="h-11" onClick={() => setAll(true)}>Show the other {ask.length - 2}</Button>}
+    </div>
+  );
+}
+
 function FilePicker({ file, busy, onPick }: { file: StockFile; busy: boolean; onPick: (f: File) => void }) {
   const s = file.saved;
   return (
-    <label className="flex cursor-pointer flex-col items-center gap-1 rounded-xl border-2 border-dashed p-4 text-center hover:bg-muted/50">
-      {busy ? <LoaderIcon className="size-5 animate-spin" /> : <UploadIcon className="size-5" />}
+    <DropZone accept=".xlsx" busy={busy} onFiles={(f) => onPick(f[0])}>
       <span className="text-sm font-semibold">{s ? "Change the inventory file" : "Choose Meesho's inventory file (.xlsx), only this once"}</span>
       {s && <span className="text-xs text-muted-foreground">Using {s.name} from {when(s.at)}. Change it when you add listings, or change stock on Meesho yourself.</span>}
-      <input type="file" accept=".xlsx" className="sr-only" disabled={busy} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) onPick(f); }} />
-    </label>
+    </DropZone>
   );
 }
 
 // ── Returns, day by day ─────────────────────────────────────────────────────
 
+const meeshoState = (p: Piece) => (p.status !== "ready" ? (p.onMeesho ? "Comes off in next sheet" : "—") : !p.meesho ? "Not listed" : p.onMeesho ? "Stock updated" : "In next sheet");
+const clearanceState = (p: Piece) => (!p.clearance || p.clearance.status === "removed" ? "—" : p.clearance.status === "sold" ? "Sold" : `₹${p.clearance.price}`);
 const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 const isoDay = (d: Date) => d.toLocaleDateString("en-CA");
 
-function Returns({ pieces, file, shelf, onChanged }: { pieces: Piece[]; file: StockFile; shelf: Shelf; onChanged: () => void }) {
+function Returns({ pieces, file, shelf, onLink, onChanged }: { pieces: Piece[]; file: StockFile; shelf: Shelf; onLink: (l: Links) => Promise<void>; onChanged: () => void }) {
   const [day, setDay] = useState(() => dayStart(new Date()));
   const [rows, setRows] = useState<Piece[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -466,6 +290,7 @@ function Returns({ pieces, file, shelf, onChanged }: { pieces: Piece[]; file: St
           {file.pending ? <UploadedBox file={file} onChanged={() => { setPlan(null); onChanged(); }} />
             : file.saved ? <Button className="h-12 w-full sm:w-auto" disabled={busy} onClick={() => void make()}>{busy ? <LoaderIcon className="mr-2 size-4 animate-spin" /> : <DownloadIcon className="mr-2 size-4" />} Download Meesho stock sheet</Button>
               : file.saved === null ? <FilePicker file={file} busy={busy} onPick={(f) => void make(f)} /> : null}
+          <AskSkus file={file} shelf={shelf} onLink={onLink} />
           {plan && <PlanList plan={plan} />}
           {plan && zeroed.length > 0 && <p className="text-sm">Finished on the website, so set to 0: <span className="font-mono">{zeroed.join(", ")}</span></p>}
         </CardContent>
@@ -486,7 +311,21 @@ function Returns({ pieces, file, shelf, onChanged }: { pieces: Piece[]; file: St
           {!rows ? <Skeleton className="h-32 w-full" /> : !rows.length ? <p className="py-6 text-center text-sm text-muted-foreground">No returns were scanned on this day.</p> : (
             <>
               <p className="mb-3 text-sm font-semibold">{rows.length} {rows.length === 1 ? "piece" : "pieces"}: {good} sellable, {rows.length - good} damaged</p>
-              <div className="overflow-x-auto">
+              <div className="divide-y md:hidden">
+                {rows.map((p) => (
+                  <div key={p.id} className="flex gap-3 py-3 text-sm">
+                    <Photo src={p.image} className="size-20" />
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="font-semibold">{p.name || p.sku}{p.model ? ` · ${p.brand} ${p.model}` : ""}</p>
+                      <p className="break-all font-mono text-xs">{p.sku}</p>
+                      <p className="break-all font-mono text-xs text-muted-foreground">{p.awb}</p>
+                      <p><b className={p.status === "damaged" ? "text-destructive" : ""}>{p.status === "ready" ? "Sellable" : STATUS[p.status] || p.status}</b> · {new Date(p.scannedAt).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}</p>
+                      <p className="text-muted-foreground">Meesho: {meeshoState(p)}. Clearance: {clearanceState(p)}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="hidden overflow-x-auto md:block">
                 <table className="w-full text-sm">
                   <thead><tr className="border-b-2 text-left text-xs text-muted-foreground [&>th]:whitespace-nowrap [&>th]:px-2 [&>th]:py-2 [&>th]:font-semibold"><th>Time</th><th>Photo</th><th>Item</th><th>AWB and order</th><th>Condition</th><th>Meesho</th><th>Clearance</th></tr></thead>
                   <tbody className="divide-y">
@@ -497,8 +336,8 @@ function Returns({ pieces, file, shelf, onChanged }: { pieces: Piece[]; file: St
                         <td className="min-w-48"><span className="font-semibold">{p.name || p.sku}</span>{p.model && <span className="block">{p.brand} {p.model}</span>}<span className="block break-all font-mono text-xs text-muted-foreground">{p.sku}</span></td>
                         <td className="font-mono text-xs">{p.awb || "—"}{p.orderNo && <span className="block text-muted-foreground">{p.orderNo}</span>}</td>
                         <td className="whitespace-nowrap">{p.status === "ready" ? "Sellable" : STATUS[p.status] || p.status}</td>
-                        <td className="whitespace-nowrap">{p.status !== "ready" ? (p.onMeesho ? "Comes off in next sheet" : "—") : !p.meesho ? "Not listed" : p.onMeesho ? "Stock updated" : "In next sheet"}</td>
-                        <td className="whitespace-nowrap">{!p.clearance || p.clearance.status === "removed" ? "—" : p.clearance.status === "sold" ? "Sold" : `₹${p.clearance.price}`}</td>
+                        <td className="whitespace-nowrap">{meeshoState(p)}</td>
+                        <td className="whitespace-nowrap">{clearanceState(p)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -516,7 +355,7 @@ function Returns({ pieces, file, shelf, onChanged }: { pieces: Piece[]; file: St
 
 const parseCodes = (s: string) => s.split(/[\s,]+/).filter(Boolean).map(tidyCode);
 
-function StockSheet({ pieces, file, shelf, onChanged }: { pieces: Piece[]; file: StockFile; shelf: Shelf; onChanged: () => void }) {
+function StockSheet({ pieces, file, shelf, onLink, linked, onChanged }: { pieces: Piece[]; file: StockFile; shelf: Shelf; onLink: (l: Links) => Promise<void>; linked: number; onChanged: () => void }) {
   const [data, setData] = useState<{ sheet: Sheet; empty: string[] } | null>(null);
   const [skip, setSkip] = useState<Set<string>>(new Set());
   const [zeroText, setZeroText] = useState("");
@@ -544,7 +383,7 @@ function StockSheet({ pieces, file, shelf, onChanged }: { pieces: Piece[]; file:
     try { setData(await file.open(f)); setSkip(new Set()); } catch (e) { fail(e); } finally { setBusy(false); }
   }, [file.open]);
   // The saved file opens by itself; again after an upload is marked, which changes it.
-  useEffect(() => { if (file.saved) void open(); }, [file.saved, open]);
+  useEffect(() => { if (file.saved) void open(); }, [file.saved, open, linked]);
 
   const download = async () => {
     if (!data || !plan) return;
@@ -566,6 +405,7 @@ function StockSheet({ pieces, file, shelf, onChanged }: { pieces: Piece[]; file:
       <CardHeader><CardTitle>Finished and restocked designs</CardTitle></CardHeader>
       <CardContent className="space-y-5">
         <FilePicker file={file} busy={busy} onPick={(f) => void open(f)} />
+        <AskSkus file={file} shelf={shelf} onLink={onLink} />
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-1">
             <FieldLabel htmlFor="mz">Finished designs: set to 0</FieldLabel>
@@ -677,7 +517,26 @@ export function ShelfStock({ shelf, file, pieces }: { shelf: Shelf; file: StockF
         </div>
         {!rows.length && <p className="py-6 text-center text-sm text-muted-foreground">No designs here.</p>}
         {rows.length > 0 && (
-          <div className="overflow-x-auto">
+          <div className="divide-y md:hidden">
+            {rows.map((d) => {
+              const m = meesho?.count.get(d.key);
+              return (
+                <div key={`${d.unit}-${d.code}`} className="flex items-center gap-3 py-3 text-sm">
+                  <Photo src={photos.get(d.key) || d.image} className="size-14" />
+                  <div className="min-w-0 flex-1">
+                    <p className="font-mono text-base font-bold">{d.code}</p>
+                    <p className="truncate text-xs text-muted-foreground">{d.name}</p>
+                    <p className="text-xs">{m ? `Meesho ${m.live} of ${m.listings} on sale` : "Not on Meesho"}{ready.get(d.key) ? ` · ${ready.get(d.key)} ready` : ""}</p>
+                    {check.has(d.key) && <Button size="sm" variant="outline" className="mt-1 h-10" disabled={busy} onClick={() => void zero([d.code])}>Set website to 0</Button>}
+                  </div>
+                  <p className={`shrink-0 text-right text-2xl font-bold tabular-nums ${!d.has ? "text-destructive" : d.left <= LOW[d.unit] ? "text-amber-700" : ""}`}>{d.left}<span className="block text-xs font-normal">{d.unit === "m" ? "m" : d.left === 1 ? "sheet" : "sheets"}</span></p>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {rows.length > 0 && (
+          <div className="hidden overflow-x-auto md:block">
             <table className="w-full text-sm">
               <thead><tr className="border-b-2 text-left text-xs text-muted-foreground [&>th]:whitespace-nowrap [&>th]:px-2 [&>th]:py-2 [&>th]:font-semibold"><th>Design</th><th className="!text-right">Skinly stock</th><th>Meesho phones on sale</th><th>Ready pieces</th><th /></tr></thead>
               <tbody className="divide-y">
@@ -735,36 +594,50 @@ function SettingsCard({ settings, onSaved }: { settings: Settings; onSaved: () =
 export function MeeshoDesk() {
   const [state, setState] = useState<State | null>(null);
   const [error, setError] = useState("");
-  const load = useCallback(() => { setError(""); desk("state").then(setState).catch((e) => setError(e?.message || "Could not load")); }, []);
+  const linksAt = useRef(-1);
+  const [linked, setLinked] = useState(0);
+  const load = useCallback(() => {
+    setError("");
+    desk("state", { linksAt: linksAt.current }).then((r) => {
+      if (r.links) { setLinks(r.links); linksAt.current = r.linksAt; setLinked(r.linksAt); }
+      setState(r);
+    }).catch((e) => setError(e?.message || "Could not load"));
+  }, []);
   useEffect(load, [load]);
-  const file = useStockFile(desk);
+  const link = useCallback(async (links: Links) => {
+    const r = await desk("saveLinks", { links });
+    setLinks(r.links); linksAt.current = r.linksAt; setLinked(r.linksAt);
+  }, []);
+  const file = useStockFile(desk, link);
   const shelf = useDesignStock();
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6">
+    <div className="mx-auto max-w-4xl space-y-4 md:space-y-6">
       <div>
         <h1 className="flex items-center gap-2 text-2xl font-bold md:text-3xl"><ScanLineIcon className="size-7" /> Meesho</h1>
-        <p className="mt-1 text-sm text-muted-foreground">Scan what came back, sell it again on Meesho and Clearance, and keep Meesho's stock right.</p>
+        <p className="mt-1 hidden text-sm text-muted-foreground md:block">Scan what came back, sell it again on Meesho and Clearance, and keep Meesho's stock right.</p>
       </div>
       {error && <div className="flex items-center gap-3 text-sm text-destructive">{error}<Button size="sm" variant="outline" onClick={load}>Try again</Button></div>}
       {!state && !error && <Skeleton className="h-64 w-full" />}
       {state && (
-        <Tabs defaultValue="scan">
-          <TabsList className="h-auto w-full flex-wrap justify-start">
+        <Tabs defaultValue="scan" className="gap-4">
+          {/* One row that slides on a phone. */}
+          <TabsList className="h-auto w-full justify-start overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>button]:h-11 [&>button]:flex-none [&>button]:px-4 md:[&>button]:h-9 md:[&>button]:flex-1 md:[&>button]:px-2">
             <TabsTrigger value="scan">Scan return</TabsTrigger>
+            <TabsTrigger value="labels">Labels and packing</TabsTrigger>
             <TabsTrigger value="returns">Returns</TabsTrigger>
-            <TabsTrigger value="labels">Labels</TabsTrigger>
             <TabsTrigger value="pieces">Pieces ({state.pieces.filter((p) => p.status === "ready").length})</TabsTrigger>
             <TabsTrigger value="shelf">Skinly stock</TabsTrigger>
             <TabsTrigger value="sheet">Stock sheet</TabsTrigger>
             <TabsTrigger value="settings">Settings</TabsTrigger>
           </TabsList>
-          <TabsContent value="scan"><ScanReturn settings={state.settings} onSaved={load} /></TabsContent>
-          <TabsContent value="returns"><Returns pieces={state.pieces} file={file} shelf={shelf} onChanged={load} /></TabsContent>
-          <TabsContent value="labels"><Labels onSaved={load} /></TabsContent>
+          {/* Stays alive behind the other tabs: a paired phone may be scanning. */}
+          <TabsContent value="scan" forceMount className="data-[state=inactive]:hidden"><ScanReturn clearanceOn={state.settings.clearanceOn} shelf={shelf} onLink={link} onSaved={load} /></TabsContent>
+          <TabsContent value="returns"><Returns pieces={state.pieces} file={file} shelf={shelf} onLink={link} onChanged={load} /></TabsContent>
+          <TabsContent value="labels"><Labels shelf={shelf} onLink={link} onSaved={load} /></TabsContent>
           <TabsContent value="pieces"><Pieces pieces={state.pieces} onChanged={load} /></TabsContent>
           <TabsContent value="shelf"><ShelfStock shelf={shelf} file={file} pieces={state.pieces} /></TabsContent>
-          <TabsContent value="sheet"><StockSheet pieces={state.pieces} file={file} shelf={shelf} onChanged={load} /></TabsContent>
+          <TabsContent value="sheet"><StockSheet pieces={state.pieces} file={file} shelf={shelf} onLink={link} linked={linked} onChanged={load} /></TabsContent>
           <TabsContent value="settings"><SettingsCard settings={state.settings} onSaved={load} /></TabsContent>
         </Tabs>
       )}

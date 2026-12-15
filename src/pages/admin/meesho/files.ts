@@ -6,7 +6,7 @@
  * pdfjs and fflate are loaded only when a file is chosen.
  */
 export type LabelLine = { sku: string; qty: number; orderNo: string };
-export type Label = { awb: string; lines: LabelLine[]; page: string };
+export type Label = { awb: string; lines: LabelLine[]; page: string; title?: string };
 
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 type Bit = { x: number; y: number; h: number; s: string };
@@ -45,7 +45,11 @@ export function readLabel(bits: Bit[], page: string): Label {
     .filter((b) => /^[A-Z0-9]{10,22}$/.test(b.s) && (b.s.match(/\d/g) || []).length >= 8)
     .filter((b) => !/^[6-9]\d{9}$/.test(b.s))
     .sort((a, b) => b.h - a.h)[0]?.s || "";
-  return { awb, lines, page };
+  // The product's name on the invoice: a hint when the SKU is only a number.
+  const desc = title && at(/^Description$/i, end), other = desc && at(/^Other Charges$/i, desc.y);
+  const name = desc ? squash(bits.filter((b) => b.y > desc.y + 4 && b.y < (other?.y ?? desc.y + 60) - 4 && b.x < desc.x + 60 && !/^\d{6}$/.test(b.s))
+    .sort((a, b) => a.y - b.y || a.x - b.x).map((b) => b.s).join(" ")).replace(/\s*-\s*Free Size$/i, "") : "";
+  return { awb, lines, page, title: name };
 }
 
 export async function readLabelPdf(file: File): Promise<Label[]> {
@@ -103,19 +107,28 @@ export async function readReturnsCsv(file: File): Promise<Label[]> {
 // ── The stock sheet ─────────────────────────────────────────────────────────
 
 const norm = (s: string) => s.toLowerCase().replace(/\+/g, "plus").replace(/[^a-z0-9]/g, "");
+/** What a SKU that is only a number stands for: { "878607436": ["M-96", "Realme C65"] }, from functions/src/meesho.ts. */
+export type Links = Record<string, [design: string, device: string]>;
+let links: Links = {};
+export const setLinks = (l: Links) => { links = l; };
+export const isNumber = (sku: string) => /^\d{5,}$/.test(sku.trim());
+export const isLinked = (sku: string) => !isNumber(sku) || !!links[sku.trim()];
+
 /** Same rule as functions/src/meesho.ts parseSku. */
 export function parseSku(sku: string): { design: string; device: string } | null {
+  const l = links[sku.trim()];
+  if (l) return l[0] === "-" ? null : { design: l[0], device: l[1] || "?" };
   const m = /^(?:(?:GS\d?|SK)-)?([A-Z]{1,2}-\d{1,4})-(.+)$/i.exec(sku.trim());
   return m ? { design: m[1].toUpperCase(), device: m[2] } : null;
 }
 /** "R-09" and "R-9" are one code. */
 const codeKey = (c: string) => c.toUpperCase().replace(/^([A-Z]+)-?0*(\d+)$/, "$1-$2");
 /** The design a listing is made from, MacBook lids (GSMB-R-73-…) included. Anchored, so Galaxy "M-16" is never design M-16. */
-const rowDesign = (sku: string) => { const m = /^(?:[A-Z]{2,4}\d?-)?([A-Z]{1,2})-?0*(\d+)(?:-|$)/i.exec(sku); return m ? `${m[1].toUpperCase()}-${m[2]}` : ""; };
-const pieceKey = (sku: string) => { const p = parseSku(sku); return p ? `${codeKey(p.design)}|${norm(p.device)}` : norm(sku); };
+const rowDesign = (sku: string) => { if (isNumber(sku)) return codeKey(parseSku(sku)?.design || ""); const m = /^(?:[A-Z]{2,4}\d?-)?([A-Z]{1,2})-?0*(\d+)(?:-|$)/i.exec(sku); return m ? `${m[1].toUpperCase()}-${m[2]}` : ""; };
+const pieceKey = (sku: string) => { const p = parseSku(sku); return p && p.device !== "?" ? `${codeKey(p.design)}|${norm(p.device)}` : norm(sku); };
 
 export type SheetRow = {
-  r: number; sku: string; stock: number; design: string;
+  r: number; sku: string; stock: number; design: string; name: string;
   /** `stock` is worked out since the file was downloaded, not read from it. */
   est?: boolean;
 };
@@ -156,11 +169,54 @@ export async function readStockSheet(file: File): Promise<Sheet> {
       const sku = (c.F || "").trim();
       // Row 2 explains the columns ("Product ID/Style ID").
       if (r < 3 || !sku) continue;
-      rows.push({ r, sku, stock: Math.max(0, Number(c.J) || 0), design: rowDesign(sku) });
+      rows.push({ r, sku, stock: Math.max(0, Number(c.J) || 0), design: rowDesign(sku), name: (c.D || "").trim() });
     }
     if (heads && rows.length) return { name: file.name, files, path, xml, rows };
   }
   throw new Error("This is not Meesho's inventory file: its Style ID and stock columns are missing.");
+}
+
+/** "Mobile Back Skin for C65 – Multi Colour Wooden Wall Phone Skin" → design name and phone. */
+export function readName(name: string): { title: string; device: string } {
+  const m = /^(3D\s+)?Mobile Back Skin(?:\s+for\s+(.+?))?\s+[–-]\s+(.+?)(?:\s+Phone Skin)?$/i.exec(name.trim());
+  return m ? { title: `${m[1] ? "3D " : ""}${m[3]}`.trim(), device: (m[2] || "").trim() } : { title: name.trim(), device: "" };
+}
+export type Unknown = { title: string; skus: Array<{ sku: string; device: string }> };
+
+/**
+ * Listings whose SKU is only a number, linked from the file itself: the same
+ * product name is on listings whose SKU does say the design, and "for C65" is
+ * on listings whose SKU says the brand too. What no name settles is returned
+ * to be asked, one question per product name.
+ */
+export function linkByName(sheet: Sheet): { found: Links; ask: Unknown[] } {
+  const designs = new Map<string, Set<string>>(), devices = new Map<string, Map<string, string>>();
+  const numbers: Array<{ sku: string; title: string; device: string }> = [];
+  for (const row of sheet.rows) {
+    const n = readName(row.name);
+    if (isNumber(row.sku) && !links[row.sku]) { numbers.push({ sku: row.sku, ...n }); continue; }
+    const p = parseSku(row.sku);
+    if (!p || !n.title) continue;
+    const t = n.title.toLowerCase();
+    designs.set(t, (designs.get(t) || new Set()).add(p.design));
+    if (n.device && p.device !== "?") {
+      const d = n.device.toLowerCase();
+      devices.set(d, (devices.get(d) || new Map()).set(norm(p.device), p.device.replace(/-/g, " ")));
+    }
+  }
+  const phone = (d: string) => {
+    const all = [...(devices.get(d.toLowerCase()) || new Map<string, string>()).entries()];
+    // "C65" and "Realme C65" are one phone, said with and without its brand.
+    const full = all.filter(([k]) => !all.some(([o]) => o !== k && o.endsWith(k)));
+    return full.length === 1 ? full[0][1] : d;
+  };
+  const found: Links = {}, ask = new Map<string, Unknown>();
+  for (const n of numbers) {
+    const hit = designs.get(n.title.toLowerCase());
+    if (hit?.size === 1) found[n.sku] = [[...hit][0], phone(n.device)];
+    else ask.set(n.title, { title: n.title, skus: [...(ask.get(n.title)?.skus || []), { sku: n.sku, device: phone(n.device) }] });
+  }
+  return { found, ask: [...ask.values()] };
 }
 
 /** Phone skins only: a MacBook lid takes far more of a roll than "some left" means. Nord CE 5G listings stay off. */
@@ -171,11 +227,13 @@ const canRefill = (sku: string) => !!parseSku(sku) && !/Nord-CE-5G$/i.test(sku);
  * from one pile. When a phone sells its 1, the pile may still hold sheets, so
  * the listing can go back to 1.
  *
- * A design whose listings are nearly all 0 was taken off Meesho on purpose: it
- * must not come back because the website's count is wrong. It is reported in
- * `offMeesho` instead. (15 Dec 2026: designs on sale had 0 or 1 such listings
- * of 51 to 450; finished ones had every listing at 0, L-354 all but one.)
+ * A design with many listings at 0 was taken off Meesho on purpose: it must
+ * not come back because the website's count is wrong. It is reported in
+ * `offMeesho` instead. (Real file, 15 Dec 2026: designs on sale had 1 or 2
+ * listings at 0, of 51 to 738. Finished ones had all at 0, except M-16, M-62
+ * and M-76 at exactly half: their number-only SKUs had been missed.)
  */
+const MOSTLY_LIVE = 0.8;
 export function compareStock(sheet: Sheet, has: (design: string) => boolean) {
   const count = new Map<string, { listings: number; live: number }>();
   for (const row of sheet.rows) {
@@ -187,7 +245,7 @@ export function compareStock(sheet: Sheet, has: (design: string) => boolean) {
   const refill = new Set<string>(), offMeesho: string[] = [];
   for (const [design, c] of count) {
     if (!has(design)) continue;
-    if (c.live * 2 >= c.listings) refill.add(design); else offMeesho.push(design);
+    if (c.live >= c.listings * MOSTLY_LIVE) refill.add(design); else offMeesho.push(design);
   }
   return { count, refill, offMeesho: offMeesho.sort() };
 }
@@ -256,13 +314,15 @@ export type Known = Record<string, { stock: number; at: number }>;
  */
 export function bringUpToDate(sheet: Sheet, fileAt: number, known: Known, sales: Array<{ sku: string; qty: number; at: number }>): Sheet {
   const sold = new Map<string, Array<{ qty: number; at: number }>>();
-  for (const s of sales) { const k = pieceKey(s.sku); sold.set(k, [...(sold.get(k) || []), s]); }
+  // By the SKU itself: two listings can be the same design on the same phone, and only one of them sold.
+  for (const s of sales) sold.set(s.sku, [...(sold.get(s.sku) || []), s]);
   return {
     ...sheet,
-    rows: sheet.rows.map((row) => {
+    rows: sheet.rows.map((r0) => {
+      const row = isNumber(r0.sku) ? { ...r0, design: rowDesign(r0.sku) } : r0;
       const k = known[row.sku];
       const at = k ? k.at : fileAt;
-      const gone = sold.size ? (sold.get(pieceKey(row.sku)) || []).filter((s) => s.at > at).reduce((n, s) => n + s.qty, 0) : 0;
+      const gone = sold.size ? (sold.get(row.sku) || []).filter((s) => s.at > at).reduce((n, s) => n + s.qty, 0) : 0;
       return k || gone ? { ...row, stock: Math.max(0, (k ? k.stock : row.stock) - gone), est: true } : row;
     }),
   };

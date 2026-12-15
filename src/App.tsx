@@ -75,6 +75,7 @@ const AdminAbandonedCartsPage = lazyWithReload(() => import("./pages/admin/aband
 const AdminStockNotificationsPage = lazyWithReload(() => import("./pages/admin/stock-notifications/page.tsx"), "./pages/admin/stock-notifications/page.tsx");
 const AdminClearancePage = lazyWithReload(() => import("./pages/admin/clearance/page.tsx"), "./pages/admin/clearance/page.tsx");
 const AdminMeeshoPage = lazyWithReload(() => import("./pages/admin/meesho/page.tsx"), "./pages/admin/meesho/page.tsx");
+const MeeshoScannerPage = lazyWithReload(() => import("./pages/admin/meesho/phone.tsx"), "./pages/admin/meesho/phone.tsx");
 const AdminOOSPage = lazyWithReload(() => import("./pages/admin/oos/page.tsx"), "./pages/admin/oos/page.tsx");
 const AdminMockupsAdvancedPage = lazyWithReload(() => import("./pages/admin/mockups-advanced.tsx"), "./pages/admin/mockups-advanced.tsx");
 const AdminGoogleDriveImportPage = lazyWithReload(() => import("./pages/admin/google-drive-import.tsx"), "./pages/admin/google-drive-import.tsx");
@@ -279,6 +280,8 @@ export default function App() {
             <Route path="/backend-skinly/stock-notifications" element={<Suspense fallback={<PageSkeleton />}><AdminPageWrapper><AdminStockNotificationsPage /></AdminPageWrapper></Suspense>} />
             <Route path="/backend-skinly/clearance" element={<Suspense fallback={<PageSkeleton />}><AdminPageWrapper><AdminClearancePage /></AdminPageWrapper></Suspense>} />
             <Route path="/backend-skinly/meesho" element={<Suspense fallback={<PageSkeleton />}><AdminPageWrapper><AdminMeeshoPage /></AdminPageWrapper></Suspense>} />
+            {/* A phone paired as the computer's scanner: no login, its session id is the key (meesho/remote.ts). */}
+            <Route path="/backend-skinly/scanner" element={<Suspense fallback={<PageSkeleton />}><MeeshoScannerPage /></Suspense>} />
             <Route path="/backend-skinly/oos" element={<Suspense fallback={<PageSkeleton />}><AdminPageWrapper><AdminOOSPage /></AdminPageWrapper></Suspense>} />
             <Route path="/backend-skinly/cod" element={<Suspense fallback={<PageSkeleton />}><AdminPageWrapper><AdminCODPage /></AdminPageWrapper></Suspense>} />
             <Route path="/backend-skinly/resources" element={<Suspense fallback={<PageSkeleton />}><AdminPageWrapper><AdminResourcesPage /></AdminPageWrapper></Suspense>} />
