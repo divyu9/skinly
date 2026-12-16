@@ -553,16 +553,37 @@ async function packingList(data: any) {
   if (!(from > 0) || !(to > from) || to - from > 2 * 86400_000) throw new HttpsError("invalid-argument", "Choose a day");
   const ships = (await db().collection("meeshoShipments").where("createdAt", ">=", from).where("createdAt", "<", to).limit(1000).get())
     .docs.map((d) => d.data() as any).filter((x) => !x.old && !x.returnAwb);
+  return packed(ships.sort((a, b) => a.createdAt - b.createdAt || String(a.page).localeCompare(String(b.page), "en", { numeric: true })));
+}
+
+/** What was packed in the last 30 days, newest first. */
+async function packLog() {
+  const s = await db().collection("meeshoShipments").where("packedAt", ">", Date.now() - 30 * 86400_000).orderBy("packedAt", "desc").limit(300).get();
+  return packed(s.docs.map((d) => d.data() as any));
+}
+
+/** The packer is done with these parcels: they leave the packing list for the log. Undo puts them back. */
+async function markPacked(data: any, uid: string) {
+  const awbs = [...new Set<string>((Array.isArray(data?.awbs) ? data.awbs : []).map(cleanAwb))].filter((a) => a.length >= 8).slice(0, 400);
+  if (!awbs.length) throw new HttpsError("invalid-argument", "Nothing to mark");
+  const del = admin.firestore.FieldValue.delete(), packedAt = Date.now();
+  const batch = db().batch();
+  for (const a of awbs) batch.update(db().collection("meeshoShipments").doc(a), data?.undo === true ? { packedAt: del, packedBy: del } : { packedAt, packedBy: uid });
+  await batch.commit();
+  return { ok: true, packedAt };
+}
+
+async function packed(ships: any[]) {
   const ids = [...new Set<string>(ships.flatMap((x) => x.readyPieces || []))];
   const pieces = new Map<string, any>();
   for (let i = 0; i < ids.length; i += 300) {
     (await db().getAll(...ids.slice(i, i + 300).map((id) => db().collection("meeshoPieces").doc(id)))).forEach((d) => { if (d.exists) pieces.set(d.id, d.data()); });
   }
   return {
-    parcels: ships.sort((a, b) => a.createdAt - b.createdAt || String(a.page).localeCompare(String(b.page), "en", { numeric: true })).map((x) => {
+    parcels: ships.map((x) => {
       const left = (x.readyPieces || []).map((id: string) => pieces.get(id)).filter(Boolean);
       return {
-        awb: x.awb, page: x.page || "",
+        awb: x.awb, page: x.page || "", packedAt: Number(x.packedAt) || 0,
         lines: (x.lines || []).map((l: any) => {
           const mine: any[] = [];
           for (let n = 0; n < (Number(l.qty) || 1); n++) {
@@ -672,6 +693,8 @@ export const meeshoDesk = functionsV1.runWith({ memory: "1GB", timeoutSeconds: 1
     case "index": return scanIndex(data);
     case "expected": return expectedReturns();
     case "packing": return packingList(data);
+    case "packed": return markPacked(data, uid);
+    case "packLog": return packLog();
     case "sheetData": { const [codes, sold] = await Promise.all([emptyDesigns(), salesSince(data)]); return { codes, ...sold }; }
     case "sheetUploaded": return sheetUploaded(data);
     case "removePiece": return removePiece(data);

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { ChevronLeftIcon, ChevronRightIcon, PackageCheckIcon, RefreshCwIcon } from "lucide-react";
+import { toast } from "sonner";
+import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, PackageCheckIcon, RefreshCwIcon } from "lucide-react";
 import { Button } from "@/components/ui/button.tsx";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
@@ -9,17 +10,22 @@ import type { ScanIndex } from "./scan-index.ts";
 import type { Shelf } from "./use-design-stock.ts";
 
 type Parcel = {
-  awb: string; page: string;
+  awb: string; page: string; packedAt?: number;
   lines: Array<{ sku: string; qty: number; orderNo: string; design: string; returned: Array<{ name: string; brand: string; model: string; image: string; awb: string; scannedAt: number }> }>;
 };
 
 /**
  * The packer's list for a day's labels: first the parcels to fill from the
- * returned pieces (repack, nothing to cut), then what to cut new.
+ * returned pieces (repack, nothing to cut), then what to cut new. A parcel
+ * marked packed leaves the list for the log below it.
  */
 export function PackingList({ version, index, shelf }: { version: number; index: ScanIndex; shelf: Shelf }) {
   const [day, setDay] = useState(() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate()); });
-  const [parcels, setParcels] = useState<Parcel[] | null>(null);
+  const [every, setParcels] = useState<Parcel[] | null>(null);
+  const [log, setLog] = useState<Parcel[] | null>(null);
+  const [showLog, setShowLog] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const parcels = useMemo(() => every && every.filter((p) => !p.packedAt), [every]);
   const [again, setAgain] = useState(0);
   const move = (n: number) => setDay((d) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n));
   const today = day.toDateString() === new Date().toDateString();
@@ -31,6 +37,20 @@ export function PackingList({ version, index, shelf }: { version: number; index:
       .then((r) => { lastSeen.set(key, r.parcels); if (alive) setParcels(r.parcels); }).catch((e) => { if (alive) { setParcels((p) => p || []); fail(e); } });
     return () => { alive = false; };
   }, [day, version, again]);
+
+  const readLog = () => desk("packLog").then((r) => setLog(r.parcels)).catch((e) => { setLog((l) => l || []); fail(e); });
+  const mark = async (awbs: string[], undo = false) => {
+    setBusy(true);
+    try {
+      const { packedAt } = await desk("packed", { awbs, undo });
+      const key = `packing-${day.getTime()}`;
+      setParcels((ps) => { const next = (ps || []).map((p) => (awbs.includes(p.awb) ? { ...p, packedAt: undo ? 0 : packedAt } : p)); lastSeen.set(key, next); return next; });
+      if (undo) toast.success("Back on the packing list");
+      else toast.success(awbs.length === 1 ? "Packed" : `${awbs.length} packed`, { action: { label: "Undo", onClick: () => void mark(awbs, true) } });
+      if (showLog) await readLog();
+    } catch (e) { fail(e); } finally { setBusy(false); }
+  };
+  const done = (p: Parcel) => <Button variant="outline" className="h-11 shrink-0 border-2 bg-background text-foreground" disabled={busy} aria-label={`Packed ${p.awb}`} onClick={() => void mark([p.awb])}><CheckIcon className="size-4" /> Packed</Button>;
 
   const sum = useMemo(() => {
     const cut = new Map<string, number>();
@@ -60,13 +80,13 @@ export function PackingList({ version, index, shelf }: { version: number; index:
             <Button size="icon" variant="outline" className="size-11" aria-label="Refresh" onClick={() => setAgain((n) => n + 1)}><RefreshCwIcon className="size-4" /></Button>
           </div>
         </div>
-        {!!parcels?.length && <p className="text-sm text-muted-foreground">Every label in this list is saved.</p>}
+        {!!parcels?.length && <p className="text-sm text-muted-foreground">Saved already. Press Packed when a parcel is done, and it moves to the log.</p>}
       </CardHeader>
       <CardContent className="space-y-5">
-        {!parcels ? <Skeleton className="h-32 w-full" /> : !parcels.length ? <p className="py-6 text-center text-sm text-muted-foreground">No labels were uploaded on this day.</p> : (
+        {!parcels ? <Skeleton className="h-32 w-full" /> : !parcels.length ? <p className="py-6 text-center text-sm text-muted-foreground">{every?.length ? `All ${every.length} packed. The next labels you upload show here.` : "No labels were uploaded on this day."}</p> : (
           <>
             <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="rounded-xl border-2 p-3"><p className="text-3xl font-bold tabular-nums">{parcels.length}</p><p className="text-xs font-medium sm:text-sm">labels</p></div>
+              <div className="rounded-xl border-2 p-3"><p className="text-3xl font-bold tabular-nums">{parcels.length}</p><p className="text-xs font-medium sm:text-sm">to pack</p></div>
               <div className={`rounded-xl border-2 p-3 ${sum.returned ? "border-orange-500 bg-orange-100 text-orange-950" : ""}`}><p className="text-3xl font-bold tabular-nums">{sum.returned}</p><p className="text-xs font-medium sm:text-sm">from returns</p></div>
               <div className="rounded-xl border-2 p-3"><p className="text-3xl font-bold tabular-nums">{sum.fresh}</p><p className="text-xs font-medium sm:text-sm">to cut new</p></div>
             </div>
@@ -78,7 +98,7 @@ export function PackingList({ version, index, shelf }: { version: number; index:
                 <h3 className="flex items-center gap-2 text-lg font-bold"><PackageCheckIcon className="size-5" /> Pack these from returns first</h3>
                 {fromReturns.map((p) => (
                   <div key={p.awb} className="rounded-xl border-2 border-orange-500 bg-orange-50 p-4 text-orange-950">
-                    <p className="break-all font-mono text-lg font-bold">{p.awb}</p>
+                    <div className="flex items-start justify-between gap-3"><p className="break-all font-mono text-lg font-bold">{p.awb}</p>{done(p)}</div>
                     {saleText(known(p.awb)?.sale) && <p className="text-sm font-medium">{saleText(known(p.awb)?.sale)}</p>}
                     {p.page && <p className="break-all text-xs">{p.page}</p>}
                     {p.lines.map((l, i) => (
@@ -109,7 +129,7 @@ export function PackingList({ version, index, shelf }: { version: number; index:
                 <div className="divide-y">
                   {rest.map((p) => (
                     <div key={p.awb} className="space-y-2 py-3 text-sm">
-                      <p className="flex flex-wrap items-baseline gap-x-3"><span className="break-all font-mono font-bold">{p.awb}</span><span>{saleText(known(p.awb)?.sale)}</span></p>
+                      <div className="flex items-start justify-between gap-3"><p className="flex flex-wrap items-baseline gap-x-3"><span className="break-all font-mono font-bold">{p.awb}</span><span>{saleText(known(p.awb)?.sale)}</span></p>{done(p)}</div>
                       {p.lines.map((l, i) => <LabelProduct key={i} sku={l.sku} qty={l.qty} look={known(p.awb)?.look?.[i]} shelf={shelf} />)}
                       {p.page && <p className="break-all text-xs text-muted-foreground">{p.page}</p>}
                     </div>
@@ -117,8 +137,29 @@ export function PackingList({ version, index, shelf }: { version: number; index:
                 </div>
               </section>
             )}
+            <Button className="h-12 w-full text-base" disabled={busy} onClick={() => { if (window.confirm(`Mark all ${parcels.length} as packed? They move to the packed log.`)) void mark(parcels.map((p) => p.awb)); }}><CheckIcon className="size-5" /> {busy ? "Saving…" : `All ${parcels.length} packed`}</Button>
           </>
         )}
+
+        <div className="border-t pt-4">
+          <Button variant="outline" className="h-11 w-full" aria-expanded={showLog} onClick={() => { if (!showLog) void readLog(); setShowLog(!showLog); }}>{showLog ? "Hide packed log" : "Packed log, last 30 days"}</Button>
+          {showLog && (!log ? <Skeleton className="mt-3 h-24 w-full" /> : !log.length ? <p className="py-6 text-center text-sm text-muted-foreground">Nothing is marked as packed yet.</p> : (
+            <div className="mt-2 divide-y">
+              {log.map((p) => {
+                const back = p.lines.reduce((n, l) => n + l.returned.length, 0), all = p.lines.reduce((n, l) => n + l.qty, 0);
+                return (
+                  <div key={p.awb} className="space-y-2 py-3 text-sm">
+                    <div className="flex items-start justify-between gap-3">
+                      <div><p className="break-all font-mono font-bold">{p.awb}</p><p>Packed {when(p.packedAt || 0)} · {[back && `${back} from returns`, all > back && `${all - back} cut new`].filter(Boolean).join(", ")}</p></div>
+                      <Button variant="ghost" className="h-11 shrink-0" disabled={busy} onClick={() => void mark([p.awb], true)}>Undo</Button>
+                    </div>
+                    {p.lines.map((l, i) => <LabelProduct key={i} sku={l.sku} qty={l.qty} look={known(p.awb)?.look?.[i]} shelf={shelf} />)}
+                  </div>
+                );
+              })}
+            </div>
+          ))}
+        </div>
       </CardContent>
     </Card>
   );
