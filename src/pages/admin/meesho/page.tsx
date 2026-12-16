@@ -22,6 +22,7 @@ import { Expected, type Mark } from "./Expected.tsx";
 import { signal } from "./beep.ts";
 import { Insights } from "./Insights.tsx";
 import { LabelProduct, saleText } from "./LabelRow.tsx";
+import { ThankCards } from "./ThankCards.tsx";
 import { PackingList } from "./PackingList.tsx";
 import { DesignNames, NamesKey, PlanList } from "./PlanList.tsx";
 import { ScanReturn, type OnSave } from "./ScanReturn.tsx";
@@ -53,6 +54,8 @@ function Labels({ shelf, index, onLink, onSaved, onPending }: { shelf: Shelf; in
   const [drawn, setDrawn] = useState<Array<{ code: string; unit: string; before: number; after: number }>>([]);
   const [saved, setSaved] = useState<{ added: number; already: number; what: string } | null>(null);
   const [error, setError] = useState("");
+  // The label PDFs just read: the thank-you cards are made from the same files, before or after Save.
+  const [pdfs, setPdfs] = useState<{ files: File[]; n: number }>({ files: [], n: 0 });
   const pending = labels.length > 0;
   useEffect(() => {
     onPending(pending);
@@ -68,7 +71,7 @@ function Labels({ shelf, index, onLink, onSaved, onPending }: { shelf: Shelf; in
   for (const l of good) for (const x of l.lines) if (!isLinked(x.sku)) ask.set(x.sku, readName(l.title || ""));
 
   const choose = async (files: File[]) => {
-    setBusy(true); setDrawn([]); setSaved(null); setError("");
+    setBusy(true); setDrawn([]); setSaved(null); setError(""); setPdfs((p) => ({ files: [], n: p.n }));
     try {
       const csv = files.filter((f) => /\.csv$/i.test(f.name)), pdf = files.filter((f) => /\.pdf$/i.test(f.name));
       if (csv.length && pdf.length) throw new Error("Choose label PDFs or the returns CSV, not both together");
@@ -77,6 +80,7 @@ function Labels({ shelf, index, onLink, onSaved, onPending }: { shelf: Shelf; in
       for (const f of csv.length ? csv : pdf) out.push(...(csv.length ? await readReturnsCsv(f) : await readLabelPdf(f)));
       setSource(csv.length ? "returns_report" : "labels");
       setLabels(out);
+      if (!csv.length && out.some((l) => l.awb)) setPdfs((p) => ({ files: pdf, n: p.n + 1 }));
       if (!out.length) toast.error("Nothing found in that file");
     } catch (e) { fail(e); } finally { setBusy(false); }
   };
@@ -118,6 +122,8 @@ function Labels({ shelf, index, onLink, onSaved, onPending }: { shelf: Shelf; in
               </div>
             </div>
           )}
+
+          {pdfs.files.length > 0 && <ThankCards key={pdfs.n} files={pdfs.files} />}
 
           {labels.length > 0 && (
             <div className="space-y-3">
