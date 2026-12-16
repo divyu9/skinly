@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { CheckCircle2Icon, ChevronLeftIcon, ChevronRightIcon, DownloadIcon, LoaderIcon, ScanLineIcon, TrashIcon } from "lucide-react";
+import { CheckCircle2Icon, ChevronLeftIcon, ChevronRightIcon, DownloadIcon, LoaderIcon, ScanLineIcon, SearchIcon, TrashIcon } from "lucide-react";
 import { Authenticated, AuthLoading, Unauthenticated } from "@/lib/firebase-hooks";
 import { AdminLayout } from "@/components/admin-layout.tsx";
 import { SignInButton } from "@/components/ui/signin.tsx";
@@ -170,9 +170,21 @@ function Labels({ shelf, index, onLink, onSaved, onPending }: { shelf: Shelf; in
 
 const STATUS: Record<string, string> = { ready: "Ready", sold_meesho: "Sold on Meesho", sold_clearance: "Sold on Clearance", damaged: "Damaged", removed: "Removed" };
 
+/** Pieces by SKU, design, phone, or part of an AWB or order number. */
+function findPieces<T extends Pick<Piece, "sku" | "design" | "name" | "brand" | "model" | "awb" | "orderNo" | "soldAwb">>(pieces: T[], q: string): T[] {
+  if (!q.trim()) return pieces;
+  const code = q.replace(/[^a-z0-9]/gi, "").toUpperCase();
+  if (/^[A-Z]{0,4}\d{6,}$/.test(code)) return pieces.filter((p) => [p.awb, p.orderNo, p.soldAwb, p.sku].some((x) => (x || "").toUpperCase().replace(/[^A-Z0-9]/g, "").includes(code)));
+  const what = (p: T) => `${p.sku} ${p.design} ${p.name} ${p.brand} ${p.model}`;
+  return searchRows(pieces, q, (p) => `${p.design} ${p.name} ${p.model}`, what);
+}
+
 function Pieces({ pieces, onChanged }: { pieces: Piece[]; onChanged: () => void }) {
   const [show, setShow] = useState("ready");
-  const rows = pieces.filter((p) => p.status === show);
+  const [q, setQ] = useState("");
+  const found = useMemo(() => findPieces(pieces, q), [pieces, q]);
+  const rows = found.filter((p) => p.status === show);
+  const count = (k: string) => found.filter((p) => p.status === k).length;
   const remove = async (p: Piece) => {
     if (!window.confirm(`Remove ${p.sku}? It also comes off Clearance, and the next Meesho sheet takes it out.`)) return;
     try { await desk("removePiece", { id: p.id }); toast.success("Removed"); onChanged(); } catch (e) { fail(e); }
@@ -181,12 +193,17 @@ function Pieces({ pieces, onChanged }: { pieces: Piece[]; onChanged: () => void 
     <Card>
       <CardHeader><CardTitle>Returned pieces</CardTitle></CardHeader>
       <CardContent className="space-y-3">
+        <div className="relative">
+          <SearchIcon className="pointer-events-none absolute left-3 top-1/2 size-5 -translate-y-1/2 text-muted-foreground" />
+          <Input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search SKU, design, phone or AWB" aria-label="Search pieces" autoCorrect="off" spellCheck={false} className="h-12 pl-10" />
+        </div>
         <div className="flex flex-wrap gap-2">
           {Object.entries(STATUS).map(([k, label]) => (
-            <Button key={k} size="sm" variant={show === k ? "default" : "outline"} onClick={() => setShow(k)}>{label} {pieces.filter((p) => p.status === k).length}</Button>
+            <Button key={k} size="sm" variant={show === k ? "default" : "outline"} onClick={() => setShow(k)}>{label} {count(k)}</Button>
           ))}
         </div>
-        {!rows.length && <p className="py-6 text-center text-sm text-muted-foreground">Nothing here yet.</p>}
+        {q.trim() && rows.length > 0 && <p aria-live="polite" className="text-sm font-semibold">{rows.length} {rows.length === 1 ? "piece" : "pieces"} found</p>}
+        {!rows.length && <p aria-live="polite" className="py-6 text-center text-sm text-muted-foreground">{!q.trim() ? "Nothing here yet." : found.length ? `None here, but ${Object.entries(STATUS).filter(([k]) => count(k)).map(([k, l]) => `${count(k)} in ${l}`).join(", ")}.` : "No piece matches."}</p>}
         <div className="divide-y">
           {rows.map((p) => (
             <div key={p.id} className="flex items-center gap-3 py-3">
