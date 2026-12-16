@@ -4,6 +4,9 @@ import { Button } from "@/components/ui/button.tsx";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
 import { desk, fail, lastSeen, Photo, when } from "./common.tsx";
+import { LabelProduct, saleText } from "./LabelRow.tsx";
+import type { ScanIndex } from "./scan-index.ts";
+import type { Shelf } from "./use-design-stock.ts";
 
 type Parcel = {
   awb: string; page: string;
@@ -14,7 +17,7 @@ type Parcel = {
  * The packer's list for a day's labels: first the parcels to fill from the
  * returned pieces (repack, nothing to cut), then what to cut new.
  */
-export function PackingList({ version }: { version: number }) {
+export function PackingList({ version, index, shelf }: { version: number; index: ScanIndex; shelf: Shelf }) {
   const [day, setDay] = useState(() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate()); });
   const [parcels, setParcels] = useState<Parcel[] | null>(null);
   const [again, setAgain] = useState(0);
@@ -42,6 +45,10 @@ export function PackingList({ version }: { version: number }) {
   const fromReturns = (parcels || []).filter((p) => p.lines.some((l) => l.returned.length));
   const rest = (parcels || []).filter((p) => !p.lines.some((l) => l.returned.length));
 
+  // Name, phone, photo and the sale come from the page's own copy of the parcels.
+  const known = (awb: string) => index.find(awb)?.parcel;
+  const noSale = (parcels || []).filter((p) => { const k = known(p.awb); return k && !k.sale?.on; }).length;
+
   return (
     <Card>
       <CardHeader>
@@ -53,6 +60,7 @@ export function PackingList({ version }: { version: number }) {
             <Button size="icon" variant="outline" className="size-11" aria-label="Refresh" onClick={() => setAgain((n) => n + 1)}><RefreshCwIcon className="size-4" /></Button>
           </div>
         </div>
+        {!!parcels?.length && <p className="text-sm text-muted-foreground">Every label in this list is saved.</p>}
       </CardHeader>
       <CardContent className="space-y-5">
         {!parcels ? <Skeleton className="h-32 w-full" /> : !parcels.length ? <p className="py-6 text-center text-sm text-muted-foreground">No labels were uploaded on this day.</p> : (
@@ -63,13 +71,16 @@ export function PackingList({ version }: { version: number }) {
               <div className="rounded-xl border-2 p-3"><p className="text-3xl font-bold tabular-nums">{sum.fresh}</p><p className="text-xs font-medium sm:text-sm">to cut new</p></div>
             </div>
 
+            {noSale > 0 && <p className="rounded-lg bg-amber-100 p-3 text-sm text-amber-950">{noSale} {noSale === 1 ? "label has" : "labels have"} no order date saved, which Insights uses. Choose the same PDF above and press Save again: no stock is taken twice.</p>}
+
             {fromReturns.length > 0 && (
               <section className="space-y-3">
                 <h3 className="flex items-center gap-2 text-lg font-bold"><PackageCheckIcon className="size-5" /> Pack these from returns first</h3>
                 {fromReturns.map((p) => (
                   <div key={p.awb} className="rounded-xl border-2 border-orange-500 bg-orange-50 p-4 text-orange-950">
                     <p className="break-all font-mono text-lg font-bold">{p.awb}</p>
-                    {p.page && <p className="text-xs">{p.page}</p>}
+                    {saleText(known(p.awb)?.sale) && <p className="text-sm font-medium">{saleText(known(p.awb)?.sale)}</p>}
+                    {p.page && <p className="break-all text-xs">{p.page}</p>}
                     {p.lines.map((l, i) => (
                       <div key={i} className="mt-3 flex gap-3">
                         <Photo src={l.returned[0]?.image} className="size-20" />
@@ -97,9 +108,10 @@ export function PackingList({ version }: { version: number }) {
                 <h3 className="mb-1 text-lg font-bold">Cut new</h3>
                 <div className="divide-y">
                   {rest.map((p) => (
-                    <div key={p.awb} className="py-2.5 text-sm">
-                      <span className="font-mono font-semibold">{p.awb}</span>{p.page && <span className="ml-2 text-xs text-muted-foreground">{p.page}</span>}
-                      {p.lines.map((l, i) => <p key={i} className="break-all font-mono text-muted-foreground">{l.sku}{l.qty > 1 ? ` × ${l.qty}` : ""}{/^\d+$/.test(l.sku) && l.design ? ` (${l.design})` : ""}</p>)}
+                    <div key={p.awb} className="space-y-2 py-3 text-sm">
+                      <p className="flex flex-wrap items-baseline gap-x-3"><span className="break-all font-mono font-bold">{p.awb}</span><span>{saleText(known(p.awb)?.sale)}</span></p>
+                      {p.lines.map((l, i) => <LabelProduct key={i} sku={l.sku} qty={l.qty} look={known(p.awb)?.look?.[i]} shelf={shelf} />)}
+                      {p.page && <p className="break-all text-xs text-muted-foreground">{p.page}</p>}
                     </div>
                   ))}
                 </div>

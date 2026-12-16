@@ -52,9 +52,9 @@ export function Insights({ index, shelf }: { index: ScanIndex; shelf: Shelf }) {
       setPictures(m);
     });
   }, []);
-  // index.count moves when parcels arrive.
+  // index.count and index.rev move when parcels arrive or change.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const d = useMemo(() => countUp(index.all(), days, shelf.byKey), [index, index.count, days, shelf.byKey]);
+  const d = useMemo(() => countUp(index.all(), days, shelf.byKey), [index, index.count, index.rev, days, shelf.byKey]);
   const dayMax = Math.max(1, ...d.daily.map((x) => x.sold));
 
   return (

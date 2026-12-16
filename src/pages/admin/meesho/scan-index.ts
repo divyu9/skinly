@@ -25,6 +25,7 @@ export function useScanIndex() {
   const done = useRef(new Map<string, Done>());
   const at = useRef(0);
   const [count, setCount] = useState(0);
+  const [rev, setRev] = useState(0); // moves when parcels changed, also when their number did not
   const running = useRef<Promise<void> | null>(null);
 
   const add = (ps: Known[]) => { for (const p of ps) { map.current.set(p.awb, p); for (const o of p.orderNos) byOrder.current.set(o, p.awb); } };
@@ -38,6 +39,7 @@ export function useScanIndex() {
       const more = r.parcels.length > 120 && r.parcels.some((p: Known) => !p.look);
       if (!more) at.current = r.at;
       setCount(map.current.size);
+      if (r.parcels.length || r.done.length) setRev((n) => n + 1);
       const s: Saved = { v: 2, at: at.current, parcels: [...map.current.values()], done: [...done.current] };
       void write("index", s).catch(() => {});
     })().finally(() => { running.current = null; });
@@ -61,6 +63,6 @@ export function useScanIndex() {
   const mark = useCallback((key: string, d: Done | null) => { if (d) done.current.set(key, d); else done.current.delete(key); }, []);
   /** Every parcel, and whether it came back here (Insights). */
   const all = useCallback(() => ({ parcels: [...map.current.values()], done: done.current }), []);
-  return { find, mark, refresh, count, all };
+  return { find, mark, refresh, count, rev, all };
 }
 export type ScanIndex = ReturnType<typeof useScanIndex>;

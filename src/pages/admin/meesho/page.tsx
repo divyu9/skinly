@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, LoaderIcon, ScanLineIcon, TrashIcon } from "lucide-react";
+import { CheckCircle2Icon, ChevronLeftIcon, ChevronRightIcon, DownloadIcon, LoaderIcon, ScanLineIcon, TrashIcon } from "lucide-react";
 import { Authenticated, AuthLoading, Unauthenticated } from "@/lib/firebase-hooks";
 import { AdminLayout } from "@/components/admin-layout.tsx";
 import { SignInButton } from "@/components/ui/signin.tsx";
@@ -21,6 +21,7 @@ import { LinkSku } from "./LinkSku.tsx";
 import { Expected, type Mark } from "./Expected.tsx";
 import { signal } from "./beep.ts";
 import { Insights } from "./Insights.tsx";
+import { LabelProduct, saleText } from "./LabelRow.tsx";
 import { PackingList } from "./PackingList.tsx";
 import { DesignNames, NamesKey, PlanList } from "./PlanList.tsx";
 import { ScanReturn, type OnSave } from "./ScanReturn.tsx";
@@ -43,13 +44,23 @@ type State = { pieces: Piece[]; settings: Settings };
 
 // ── Labels ──────────────────────────────────────────────────────────────────
 
-function Labels({ shelf, onLink, onSaved }: { shelf: Shelf; onLink: (l: Links) => Promise<void>; onSaved: () => void }) {
+function Labels({ shelf, index, onLink, onSaved, onPending }: { shelf: Shelf; index: ScanIndex; onLink: (l: Links) => Promise<void>; onSaved: () => void; onPending: (p: boolean) => void }) {
   const [labels, setLabels] = useState<Label[]>([]);
   const [source, setSource] = useState<"labels" | "returns_report">("labels");
   const [old, setOld] = useState(false);
   const [busy, setBusy] = useState(false);
   const [version, setVersion] = useState(0);
   const [drawn, setDrawn] = useState<Array<{ code: string; unit: string; before: number; after: number }>>([]);
+  const [saved, setSaved] = useState<{ added: number; already: number; what: string } | null>(null);
+  const [error, setError] = useState("");
+  const pending = labels.length > 0;
+  useEffect(() => {
+    onPending(pending);
+    if (!pending) return;
+    const stay = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", stay);
+    return () => window.removeEventListener("beforeunload", stay);
+  }, [pending, onPending]);
   const bad = labels.filter((l) => !l.awb || !l.lines.length);
   const good = labels.filter((l) => l.awb && l.lines.length);
   // SKUs that are only a number, and nobody has said yet what they are.
@@ -57,7 +68,7 @@ function Labels({ shelf, onLink, onSaved }: { shelf: Shelf; onLink: (l: Links) =
   for (const l of good) for (const x of l.lines) if (!isLinked(x.sku)) ask.set(x.sku, readName(l.title || ""));
 
   const choose = async (files: File[]) => {
-    setBusy(true); setDrawn([]);
+    setBusy(true); setDrawn([]); setSaved(null); setError("");
     try {
       const csv = files.filter((f) => /\.csv$/i.test(f.name)), pdf = files.filter((f) => /\.pdf$/i.test(f.name));
       if (csv.length && pdf.length) throw new Error("Choose label PDFs or the returns CSV, not both together");
@@ -71,7 +82,7 @@ function Labels({ shelf, onLink, onSaved }: { shelf: Shelf; onLink: (l: Links) =
   };
 
   const save = async () => {
-    setBusy(true);
+    setBusy(true); setError("");
     let added = 0, already = 0;
     try {
       for (let i = 0; i < good.length; i += 50) {
@@ -82,7 +93,8 @@ function Labels({ shelf, onLink, onSaved }: { shelf: Shelf; onLink: (l: Links) =
       }
       toast.success(`${added} saved${already ? `, ${already} were already here` : ""}`);
       setLabels([]);
-    } catch (e) { fail(e); } finally { setBusy(false); setVersion((v) => v + 1); onSaved(); }
+      setSaved({ added, already, what: source === "labels" ? "label" : "return" });
+    } catch (e: any) { fail(e); setError(e?.message || "Something went wrong"); } finally { setBusy(false); setVersion((v) => v + 1); onSaved(); }
   };
 
   return (
@@ -96,16 +108,31 @@ function Labels({ shelf, onLink, onSaved }: { shelf: Shelf; onLink: (l: Links) =
             <span className="hidden text-xs text-muted-foreground md:block">or drop them here</span>
           </DropZone>
 
+          {saved && (
+            <div role="status" className="flex gap-3 rounded-xl border-2 border-green-600 bg-green-50 p-4 text-green-950">
+              <CheckCircle2Icon className="size-6 shrink-0 text-green-700" />
+              <div>
+                <p className="text-lg font-bold">Saved: {saved.added + saved.already} {saved.what}{saved.added + saved.already === 1 ? "" : "s"}</p>
+                {saved.already > 0 && <p className="text-sm">{saved.already} {saved.already === 1 ? "was" : "were"} here before, so no stock was taken again for {saved.already === 1 ? "it" : "them"}.</p>}
+                <p className="text-sm">Nothing more to press. You can open another tab or close this page.</p>
+              </div>
+            </div>
+          )}
+
           {labels.length > 0 && (
             <div className="space-y-3">
+              <div role="alert" className={`rounded-xl border-2 p-4 ${error ? "border-red-600 bg-red-50 text-red-950" : "border-amber-500 bg-amber-50 text-amber-950"}`}>
+                <p className="text-lg font-bold">{busy ? "Saving…" : error ? "Could not save all of them" : "Not saved yet"}</p>
+                <p className="text-sm">{busy ? "Keep this page open." : error ? `${error}. Press Save again: nothing is counted twice.` : "Check the list, then press Save below it."}</p>
+              </div>
               <p className="text-sm font-semibold">{good.length} read{bad.length ? `, ${bad.length} could not be read` : ""}</p>
               {bad.map((l, i) => <p key={i} className="text-sm text-destructive">{l.page}: no {!l.awb ? "AWB" : "SKU"} found</p>)}
               {[...ask].map(([sku, n]) => <LinkSku key={sku} unknown={{ title: n.title, skus: [{ sku, device: n.device }] }} shelf={shelf} onLink={onLink} />)}
-              <div className="max-h-72 divide-y overflow-y-auto rounded-lg border">
+              <div className="max-h-[60vh] divide-y overflow-y-auto rounded-lg border">
                 {good.map((l, i) => (
-                  <div key={i} className="px-3 py-2 text-sm">
-                    <span className="font-mono font-semibold">{l.awb}</span>
-                    {l.lines.map((x, n) => <span key={n} className="block break-all font-mono text-xs text-muted-foreground">{x.sku}{x.qty > 1 ? ` × ${x.qty}` : ""}</span>)}
+                  <div key={i} className="space-y-2 p-3 text-sm">
+                    <p className="flex flex-wrap items-baseline gap-x-3"><span className="break-all font-mono font-bold">{l.awb}</span><span>{saleText(l.sale)}</span></p>
+                    {l.lines.map((x, n) => <LabelProduct key={n} sku={x.sku} qty={x.qty} shelf={shelf} look={index.find(l.awb)?.parcel.look?.find((k) => k.sku === x.sku)}>{x.orderNo && <p className="break-all text-xs text-muted-foreground">Order {x.orderNo}</p>}</LabelProduct>)}
                   </div>
                 ))}
               </div>
@@ -121,7 +148,7 @@ function Labels({ shelf, onLink, onSaved }: { shelf: Shelf; onLink: (l: Links) =
         </CardContent>
       </Card>
 
-      <PackingList version={version} />
+      <PackingList version={version} index={index} shelf={shelf} />
 
       {drawn.length > 0 && (
         <Card>
@@ -643,6 +670,7 @@ export function MeeshoDesk() {
     queue.add(label, payload);
   };
   const [request, setRequest] = useState<{ awb: string; n: number } | null>(null);
+  const [unsaved, setUnsaved] = useState(false);
   const file = useStockFile(desk, link);
   const shelf = useDesignStock();
 
@@ -664,7 +692,7 @@ export function MeeshoDesk() {
           {/* One row that slides on a phone. */}
           <TabsList className="h-auto w-full justify-start overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>button]:h-11 [&>button]:flex-none [&>button]:px-4 md:[&>button]:h-9 md:[&>button]:flex-1 md:[&>button]:px-2">
             <TabsTrigger value="scan">Scan return</TabsTrigger>
-            <TabsTrigger value="labels">Labels and packing</TabsTrigger>
+            <TabsTrigger value="labels">Labels and packing{unsaved && " (not saved)"}</TabsTrigger>
             <TabsTrigger value="returns">Returns</TabsTrigger>
             <TabsTrigger value="pieces">Pieces ({state.pieces.filter((p) => p.status === "ready").length})</TabsTrigger>
             <TabsTrigger value="shelf">Skinly stock</TabsTrigger>
@@ -675,7 +703,8 @@ export function MeeshoDesk() {
           {/* Stays alive behind the other tabs: a paired phone may be scanning. */}
           <TabsContent value="scan" forceMount className="data-[state=inactive]:hidden"><ScanReturn request={request} settings={state.settings} index={index} shelf={shelf} onLink={link} onSave={save} refused={refused} file={file} /></TabsContent>
           <TabsContent value="returns"><Returns index={index} settings={state.settings} marks={marks} onMark={mark} onSave={save} saving={queue.waiting} pieces={state.pieces} file={file} shelf={shelf} onLink={link} refresh={refresh} onHere={(awb) => { setRequest({ awb, n: Date.now() }); setTab("scan"); window.scrollTo(0, 0); }} onChanged={load} /></TabsContent>
-          <TabsContent value="labels"><Labels shelf={shelf} onLink={link} onSaved={() => { load(); void index.refresh().catch(() => {}); }} /></TabsContent>
+          {/* Labels read but not saved yet survive a look at another tab. */}
+          <TabsContent value="labels" forceMount={unsaved || undefined} className="data-[state=inactive]:hidden"><Labels index={index} onPending={setUnsaved} shelf={shelf} onLink={link} onSaved={() => { load(); void index.refresh().catch(() => {}); }} /></TabsContent>
           <TabsContent value="pieces"><Pieces pieces={state.pieces} onChanged={load} /></TabsContent>
           <TabsContent value="shelf"><ShelfStock shelf={shelf} file={file} pieces={state.pieces} /></TabsContent>
           <TabsContent value="sheet"><StockSheet pieces={state.pieces} fresh={fresh && !queue.waiting} file={file} shelf={shelf} onLink={link} linked={linked} onChanged={load} /></TabsContent>
