@@ -516,6 +516,14 @@ async function readPieces() {
   return joinPieces([...live[0].docs, ...live[1].docs, ...recent.docs]);
 }
 
+/** How many came back in all, and what became of them: the page itself holds only the latest. */
+async function pieceTotals() {
+  const col = db().collection("meeshoPieces");
+  const n = async (q: admin.firestore.Query) => (await q.count().get()).data().count;
+  const [all, sold_meesho, damaged, removed] = await Promise.all([n(col), ...["sold_meesho", "damaged", "removed"].map((s) => n(col.where("status", "==", s)))]);
+  return { all, sold_meesho, damaged, removed };
+}
+
 async function joinPieces(all: admin.firestore.QueryDocumentSnapshot[]) {
   const docs = new Map<string, any>();
   for (const d of all) docs.set(d.id, d.data());
@@ -561,7 +569,7 @@ async function packingList(data: any) {
 
 /** What was packed in the last 30 days, newest first. */
 async function packLog() {
-  const s = await db().collection("meeshoShipments").where("packedAt", ">", Date.now() - 30 * 86400_000).orderBy("packedAt", "desc").limit(300).get();
+  const s = await db().collection("meeshoShipments").where("packedAt", ">", Date.now() - 30 * 86400_000).orderBy("packedAt", "desc").limit(3000).get();
   return packed(s.docs.map((d) => d.data() as any));
 }
 
@@ -736,9 +744,9 @@ export const meeshoDesk = functionsV1.runWith({ memory: "1GB", timeoutSeconds: 1
   await loadLinks();
   switch (String(data?.action || "")) {
     case "state": {
-      const [pieces, set] = await Promise.all([readPieces(), settings()]);
+      const [pieces, set, totals] = await Promise.all([readPieces(), settings(), pieceTotals()]);
       // ~130 KB: sent only when the page doesn't have this version.
-      return { pieces, settings: set, linksAt, ...(Number(data?.linksAt) === linksAt ? {} : { links: Object.fromEntries(links) }) };
+      return { pieces, totals, settings: set, linksAt, ...(Number(data?.linksAt) === linksAt ? {} : { links: Object.fromEntries(links) }) };
     }
     case "saveLinks": return saveLinks(data);
     case "importLabels": return importLabels(data, uid);

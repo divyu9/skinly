@@ -23,6 +23,7 @@ import { signal } from "./beep.ts";
 import { Insights } from "./Insights.tsx";
 import { LabelProduct, saleText } from "./LabelRow.tsx";
 import { ThankCards } from "./ThankCards.tsx";
+import { byDay, DayLog } from "./DayLog.tsx";
 import { PackingList } from "./PackingList.tsx";
 import { DesignNames, NamesKey, PlanList } from "./PlanList.tsx";
 import { ScanReturn, type OnSave } from "./ScanReturn.tsx";
@@ -41,7 +42,8 @@ type Piece = {
   clearance: { status: string; price: number; held: boolean } | null;
 };
 type Settings = { clearanceOn: boolean; drawStock: boolean; priceMatte: number; price3d: number };
-type State = { pieces: Piece[]; settings: Settings };
+type Totals = { all: number } & Record<string, number>;
+type State = { pieces: Piece[]; settings: Settings; totals?: Totals };
 
 // ── Labels ──────────────────────────────────────────────────────────────────
 
@@ -185,12 +187,14 @@ function findPieces<T extends Pick<Piece, "sku" | "design" | "name" | "brand" | 
   return searchRows(pieces, q, (p) => `${p.design} ${p.name} ${p.model}`, what);
 }
 
-function Pieces({ pieces, onChanged }: { pieces: Piece[]; onChanged: () => void }) {
+function Pieces({ pieces, totals, onChanged }: { pieces: Piece[]; totals?: Totals; onChanged: () => void }) {
   const [show, setShow] = useState("ready");
   const [q, setQ] = useState("");
   const found = useMemo(() => findPieces(pieces, q), [pieces, q]);
-  const rows = found.filter((p) => p.status === show);
-  const count = (k: string) => found.filter((p) => p.status === k).length;
+  const rows = show === "all" ? found : found.filter((p) => p.status === show);
+  // The list holds the latest; without a search the server's counts are the whole truth.
+  const count = (k: string) => Math.max(k === "all" ? found.length : found.filter((p) => p.status === k).length, q.trim() ? 0 : totals?.[k] || 0);
+  const STATES = Object.entries(STATUS);
   const remove = async (p: Piece) => {
     if (!window.confirm(`Remove ${p.sku}? It also comes off Clearance, and the next Meesho sheet takes it out.`)) return;
     try { await desk("removePiece", { id: p.id }); toast.success("Removed"); onChanged(); } catch (e) { fail(e); }
@@ -203,13 +207,18 @@ function Pieces({ pieces, onChanged }: { pieces: Piece[]; onChanged: () => void 
           <SearchIcon className="pointer-events-none absolute left-3 top-1/2 size-5 -translate-y-1/2 text-muted-foreground" />
           <Input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search SKU, design, phone or AWB" aria-label="Search pieces" autoCorrect="off" spellCheck={false} className="h-12 pl-10" />
         </div>
+        <div className="rounded-xl border-2 p-4">
+          <p className="flex items-baseline gap-2"><b className="text-3xl tabular-nums">{count("all")}</b> <span className="font-semibold">{q.trim() ? "match your search" : count("all") === 1 ? "piece came back in all" : "pieces came back in all"}</span></p>
+          <p className="text-sm text-muted-foreground">{[`${count("ready")} can be sold again`, ...STATES.filter(([k]) => k !== "ready" && count(k)).map(([k, l]) => `${count(k)} ${l.charAt(0).toLowerCase()}${l.slice(1)}`)].join(", ")}</p>
+        </div>
         <div className="flex flex-wrap gap-2">
-          {Object.entries(STATUS).map(([k, label]) => (
+          {[["all", "All"], ...STATES].map(([k, label]) => (
             <Button key={k} size="sm" variant={show === k ? "default" : "outline"} onClick={() => setShow(k)}>{label} {count(k)}</Button>
           ))}
         </div>
         {q.trim() && rows.length > 0 && <p aria-live="polite" className="text-sm font-semibold">{rows.length} {rows.length === 1 ? "piece" : "pieces"} found</p>}
-        {!rows.length && <p aria-live="polite" className="py-6 text-center text-sm text-muted-foreground">{!q.trim() ? "Nothing here yet." : found.length ? `None here, but ${Object.entries(STATUS).filter(([k]) => count(k)).map(([k, l]) => `${count(k)} in ${l}`).join(", ")}.` : "No piece matches."}</p>}
+        {!rows.length && <p aria-live="polite" className="py-6 text-center text-sm text-muted-foreground">{!q.trim() ? "Nothing here yet." : found.length ? `None here, but ${STATES.filter(([k]) => count(k)).map(([k, l]) => `${count(k)} in ${l}`).join(", ")}.` : "No piece matches."}</p>}
+        {rows.length > 0 && rows.length < count(show) && <p className="text-sm text-muted-foreground">Showing the latest {rows.length} of {count(show)}.</p>}
         <div className="divide-y">
           {rows.map((p) => (
             <div key={p.id} className="flex items-center gap-3 py-3">
@@ -218,7 +227,7 @@ function Pieces({ pieces, onChanged }: { pieces: Piece[]; onChanged: () => void 
                 <p className="font-semibold">{p.name || p.sku}{p.model ? ` · ${p.brand} ${p.model}` : ""}</p>
                 <p className="break-all font-mono text-xs text-muted-foreground">{p.sku}</p>
                 <p className="text-xs text-muted-foreground">
-                  Back {when(p.scannedAt)}
+                  {show === "all" && <b className={p.status === "damaged" ? "text-destructive" : "text-foreground"}>{STATUS[p.status] || p.status} · </b>}Back {when(p.scannedAt)}
                   {p.status === "ready" && p.meesho ? (p.onMeesho ? " · on Meesho" : " · goes in the next Meesho sheet") : ""}
                   {p.status === "ready" && p.clearance && p.clearance.status !== "removed" ? ` · Clearance ₹${p.clearance.price}${p.clearance.held ? " (someone is paying)" : ""}` : ""}
                   {p.status !== "ready" && p.onMeesho ? " · take it off with the next Meesho sheet" : ""}
@@ -287,6 +296,7 @@ function FilePicker({ file, busy, onPick }: { file: StockFile; busy: boolean; on
 
 const meeshoState = (p: Piece) => (p.status !== "ready" ? (p.onMeesho ? "Comes off in next sheet" : "—") : !p.meesho ? "Not listed" : p.onMeesho ? "Stock updated" : "In next sheet");
 const clearanceState = (p: Piece) => (!p.clearance || p.clearance.status === "removed" ? "—" : p.clearance.status === "sold" ? "Sold" : `₹${p.clearance.price}`);
+const returnsSub = (ps: Piece[]) => { const bad = ps.filter((p) => p.status === "damaged").length; return [ps.length > bad && `${ps.length - bad} sellable`, bad && `${bad} damaged`].filter(Boolean).join(", "); };
 const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 const isoDay = (d: Date) => d.toLocaleDateString("en-CA");
 
@@ -295,19 +305,22 @@ function Returns({ pieces, file, shelf, onLink, refresh, onHere, onChanged, inde
   const [rows, setRows] = useState<Piece[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [made, setMade] = useState<{ plan: Plan; sheet: Sheet } | null>(null);
-  const move = (n: number) => setDay((d) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n));
+  // The 30 days up to `day`; a date chosen in the box also opens that date.
+  const [picked, setPicked] = useState("");
+  const from = new Date(day.getFullYear(), day.getMonth(), day.getDate() - 29).getTime();
+  const move = (n: number) => { setPicked(""); setDay((d) => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate() + n), now = dayStart(new Date()); return x > now ? now : x; }); };
   const today = isoDay(day) === isoDay(new Date());
 
-  // `pieces` changes after every save, so the day is read again with it.
+  // `pieces` changes after every save, so the days are read again with it.
   useEffect(() => {
     let alive = true;
     const key = `returns-${day.getTime()}`;
     setRows(lastSeen.get(key) || null);
-    desk("returns", { from: day.getTime(), to: new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime() })
+    desk("returns", { from, to: new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime() })
       .then((r) => { lastSeen.set(key, r.pieces); if (alive) setRows(r.pieces); })
       .catch((e) => { if (alive) { setRows((x) => x || []); fail(e); } });
     return () => { alive = false; };
-  }, [day, pieces]);
+  }, [day, from, pieces]);
 
   const make = async (f?: File) => {
     if (!shelf.list) { toast.error(shelf.error || "The website's stock is still loading. Try again in a moment."); return; }
@@ -345,20 +358,22 @@ function Returns({ pieces, file, shelf, onLink, refresh, onHere, onChanged, inde
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <CardTitle>Returns on {day.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}</CardTitle>
+            <CardTitle>Returns by day, {new Date(from).toLocaleDateString("en-IN", { day: "numeric", month: "short" })} to {day.toLocaleDateString("en-IN", { day: "numeric", month: "short" })}</CardTitle>
             <div className="flex items-center gap-1">
-              <Button size="icon" variant="outline" aria-label="Day before" onClick={() => move(-1)}><ChevronLeftIcon className="size-4" /></Button>
-              <Input type="date" aria-label="Day" className="w-40" max={isoDay(new Date())} value={isoDay(day)} onChange={(e) => { if (e.target.value) setDay(dayStart(new Date(`${e.target.value}T00:00`))); }} />
-              <Button size="icon" variant="outline" aria-label="Next day" disabled={today} onClick={() => move(1)}><ChevronRightIcon className="size-4" /></Button>
+              <Button size="icon" variant="outline" aria-label="30 days before" onClick={() => move(-30)}><ChevronLeftIcon className="size-4" /></Button>
+              <Input type="date" aria-label="Go to a day" className="w-40" max={isoDay(new Date())} value={picked || isoDay(day)} onChange={(e) => { if (e.target.value) setPicked(e.target.value); if (e.target.value) setDay(dayStart(new Date(`${e.target.value}T00:00`))); }} />
+              <Button size="icon" variant="outline" aria-label="Next 30 days" disabled={today} onClick={() => move(30)}><ChevronRightIcon className="size-4" /></Button>
             </div>
           </div>
         </CardHeader>
         <CardContent>
-          {!rows ? <Skeleton className="h-32 w-full" /> : !rows.length ? <p className="py-6 text-center text-sm text-muted-foreground">No returns were scanned on this day.</p> : (
+          {!rows ? <Skeleton className="h-32 w-full" /> : !rows.length ? <p className="py-6 text-center text-sm text-muted-foreground">No returns were scanned in these 30 days.</p> : (
             <>
               <p className="mb-3 text-sm font-semibold">{rows.length} {rows.length === 1 ? "piece" : "pieces"}: {good} sellable, {rows.length - good} damaged</p>
+              <DayLog key={`${isoDay(day)} ${picked}`} opened={picked} days={byDay(rows, (p) => p.scannedAt)} unit={["piece", "pieces"]} sub={returnsSub}>
+                {(list) => <>
               <div className="divide-y md:hidden">
-                {rows.map((p) => (
+                {list.map((p) => (
                   <div key={p.id} className="flex gap-3 py-3 text-sm">
                     <Photo src={p.image} className="size-20" />
                     <div className="min-w-0 space-y-0.5">
@@ -375,7 +390,7 @@ function Returns({ pieces, file, shelf, onLink, refresh, onHere, onChanged, inde
                 <table className="w-full text-sm">
                   <thead><tr className="border-b-2 text-left text-xs text-muted-foreground [&>th]:whitespace-nowrap [&>th]:px-2 [&>th]:py-2 [&>th]:font-semibold"><th>Time</th><th>Photo</th><th>Item</th><th>AWB and order</th><th>Condition</th><th>Meesho</th><th>Clearance</th></tr></thead>
                   <tbody className="divide-y">
-                    {rows.map((p) => (
+                    {list.map((p) => (
                       <tr key={p.id} className="align-top [&>td]:px-2 [&>td]:py-3">
                         <td className="whitespace-nowrap tabular-nums">{new Date(p.scannedAt).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}</td>
                         <td><Photo src={p.image} className="size-14" /></td>
@@ -389,6 +404,8 @@ function Returns({ pieces, file, shelf, onLink, refresh, onHere, onChanged, inde
                   </tbody>
                 </table>
               </div>
+                </>}
+              </DayLog>
             </>
           )}
         </CardContent>
@@ -688,7 +705,7 @@ export function MeeshoDesk() {
   const refresh = useCallback(async (): Promise<State> => {
     const r = await desk("state", { linksAt: linksAt.current });
     if (r.links) keepLinks(r.links, r.linksAt);
-    const s: State = { pieces: r.pieces, settings: r.settings };
+    const s: State = { pieces: r.pieces, settings: r.settings, totals: r.totals };
     setState(s); setFresh(true); setError("");
     store("state", s);
     return s;
@@ -753,7 +770,7 @@ export function MeeshoDesk() {
           <TabsContent value="returns"><Returns index={index} settings={state.settings} marks={marks} onMark={mark} onSave={save} saving={queue.waiting} pieces={state.pieces} file={file} shelf={shelf} onLink={link} refresh={refresh} onHere={(awb) => { setRequest({ awb, n: Date.now() }); setTab("scan"); window.scrollTo(0, 0); }} onChanged={load} /></TabsContent>
           {/* Labels read but not saved yet survive a look at another tab. */}
           <TabsContent value="labels" forceMount={unsaved || undefined} className="data-[state=inactive]:hidden"><Labels index={index} onPending={setUnsaved} shelf={shelf} onLink={link} onSaved={() => { load(); void index.refresh().catch(() => {}); }} /></TabsContent>
-          <TabsContent value="pieces"><Pieces pieces={state.pieces} onChanged={load} /></TabsContent>
+          <TabsContent value="pieces"><Pieces pieces={state.pieces} totals={state.totals} onChanged={load} /></TabsContent>
           <TabsContent value="shelf"><ShelfStock shelf={shelf} file={file} pieces={state.pieces} onSheet={() => { setTab("sheet"); window.scrollTo(0, 0); }} /></TabsContent>
           <TabsContent value="sheet"><StockSheet pieces={state.pieces} fresh={fresh && !queue.waiting} file={file} shelf={shelf} onLink={link} linked={linked} onChanged={load} /></TabsContent>
           <TabsContent value="insights"><Insights index={index} shelf={shelf} /></TabsContent>

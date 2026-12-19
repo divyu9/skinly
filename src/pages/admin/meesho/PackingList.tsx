@@ -4,6 +4,7 @@ import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, PackageCheckIcon, Refresh
 import { Button } from "@/components/ui/button.tsx";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
+import { byDay, DayLog } from "./DayLog.tsx";
 import { desk, fail, lastSeen, Photo, when } from "./common.tsx";
 import { LabelProduct, saleText } from "./LabelRow.tsx";
 import type { ScanIndex } from "./scan-index.ts";
@@ -12,6 +13,11 @@ import type { Shelf } from "./use-design-stock.ts";
 type Parcel = {
   awb: string; page: string; packedAt?: number;
   lines: Array<{ sku: string; qty: number; orderNo: string; design: string; returned: Array<{ name: string; brand: string; model: string; image: string; awb: string; scannedAt: number }> }>;
+};
+
+const packedSub = (ps: Parcel[]) => {
+  const back = ps.reduce((n, p) => n + p.lines.reduce((m, l) => m + l.returned.length, 0), 0), all = ps.reduce((n, p) => n + p.lines.reduce((m, l) => m + l.qty, 0), 0);
+  return [back && `${back} from returns`, all > back && `${all - back} cut new`].filter(Boolean).join(", ");
 };
 
 /**
@@ -144,8 +150,10 @@ export function PackingList({ version, index, shelf }: { version: number; index:
         <div className="border-t pt-4">
           <Button variant="outline" className="h-11 w-full" aria-expanded={showLog} onClick={() => { if (!showLog) void readLog(); setShowLog(!showLog); }}>{showLog ? "Hide packed log" : "Packed log, last 30 days"}</Button>
           {showLog && (!log ? <Skeleton className="mt-3 h-24 w-full" /> : !log.length ? <p className="py-6 text-center text-sm text-muted-foreground">Nothing is marked as packed yet.</p> : (
-            <div className="mt-2 divide-y">
-              {log.map((p) => {
+            <div className="mt-3">
+              <DayLog days={byDay(log, (p) => p.packedAt || 0)} unit={["packet", "packets"]} sub={packedSub}>
+                {(rows) => <div className="divide-y">
+              {rows.map((p) => {
                 const back = p.lines.reduce((n, l) => n + l.returned.length, 0), all = p.lines.reduce((n, l) => n + l.qty, 0);
                 return (
                   <div key={p.awb} className="space-y-2 py-3 text-sm">
@@ -157,6 +165,8 @@ export function PackingList({ version, index, shelf }: { version: number; index:
                   </div>
                 );
               })}
+                </div>}
+              </DayLog>
             </div>
           ))}
         </div>
