@@ -401,7 +401,7 @@ export function bringUpToDate(sheet: Sheet, fileAt: number, known: Known, sales:
  * column K. Meesho takes a file with fewer rows and leaves the rest alone
  * (tried with 10 rows, 19 Dec 2026); all 23,867 took it 15 to 20 minutes.
  */
-export async function writeStockSheet(sheet: Sheet, plan: Plan): Promise<Blob> {
+export async function writeStockSheet(sheet: Sheet, plan: Pick<Plan, "changes">): Promise<Blob> {
   const { zipSync, strToU8 } = await import("fflate");
   // A sheet that only settles pieces changes no number: one row as it was, so the file isn't empty.
   const only = plan.changes.size ? null : sheet.rows[0]?.r;

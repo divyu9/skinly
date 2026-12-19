@@ -49,6 +49,13 @@ const toBase64 = (b: Blob) => new Promise<string>((ok, no) => {
 });
 const fromBase64 = (s: string) => new Blob([Uint8Array.from(atob(s), (c) => c.charCodeAt(0))]);
 
+async function saveSheet(sheet: Sheet, plan: Pick<Plan, "changes">, at: number) {
+  const url = URL.createObjectURL(await writeStockSheet(sheet, plan));
+  const a = document.createElement("a");
+  a.href = url; a.download = `Meesho-Stock-${new Date(at).toLocaleDateString("en-CA")}.xlsx`; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
 type Desk = (action: string, data?: Record<string, unknown>) => Promise<any>;
 
 export function useStockFile(desk: Desk, link: (l: Links) => Promise<void>) {
@@ -130,13 +137,17 @@ export function useStockFile(desk: Desk, link: (l: Links) => Promise<void>) {
     const p: Pending = { pieces: plan.settled, known: Object.fromEntries([...plan.changes.values()].map((c) => [c.row.sku, c.to])), at: Date.now() };
     // Saved first: a sheet the server doesn't know of could never be marked as uploaded.
     await desk("saveStockSheet", { id: cur.current?.id, pending: p });
-    const url = URL.createObjectURL(await writeStockSheet(sheet, plan));
-    const a = document.createElement("a");
-    a.href = url; a.download = `Meesho-Stock-${new Date().toLocaleDateString("en-CA")}.xlsx`; a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    await saveSheet(sheet, plan, p.at);
     await write("pending", p).catch(() => {});
     setPending(p);
   }, [desk]);
+
+  /** The waiting sheet once more, for one that was lost. Nothing is counted again. */
+  const redownload = useCallback(async () => {
+    if (!pending || !cur.current) return;
+    const sheet = await parse(cur.current);
+    await saveSheet(sheet, sheetAgain(sheet, pending), pending.at);
+  }, [pending]);
 
   const uploaded = useCallback(async () => {
     if (!pending) return;
@@ -150,7 +161,7 @@ export function useStockFile(desk: Desk, link: (l: Links) => Promise<void>) {
   /** Every Meesho listing in the saved file, with number-only SKUs read through their links. */
   const rows = useCallback(async () => (saved ? bringUpToDate(await parse(saved), saved.at, {}, []).rows : []), [saved]);
   const discard = useCallback(async () => { await desk("saveStockSheet", { id: cur.current?.id, pending: null }); await write("pending", null).catch(() => {}); setPending(null); }, [desk]);
-  return { saved, pending, error, ask, open, download, uploaded, discard, productNames, rows };
+  return { saved, pending, error, ask, open, download, redownload, uploaded, discard, productNames, rows };
 }
 export type StockFile = ReturnType<typeof useStockFile>;
 
@@ -165,6 +176,10 @@ export function finishedOnSale(sheet: Sheet, empty: string[]): string[] {
 export function finishedCodes(list: Array<{ key: string; has: boolean }>): string[] {
   const has = new Set(list.filter((d) => d.has).map((d) => d.key));
   return [...new Set(list.map((d) => d.key))].filter((k) => !has.has(k));
+}
+/** The sheet downloaded last, as it was: the same listings and numbers (each SKU is in Meesho's file once). */
+export function sheetAgain(sheet: Sheet, pending: Pending): Pick<Plan, "changes"> {
+  return { changes: new Map(sheet.rows.filter((r) => r.sku in pending.known).map((row) => [row.r, { row, to: pending.known[row.sku] }])) };
 }
 /** Listings this plan changes that the sheet already downloaded doesn't have, or has with another number. */
 export const notIn = (pending: Pending, plan: Plan) => [...plan.changes.values()].filter((c) => pending.known[c.row.sku] !== c.to).length;

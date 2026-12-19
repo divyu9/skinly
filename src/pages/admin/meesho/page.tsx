@@ -254,12 +254,14 @@ function UploadedBox({ file, onChanged }: { file: StockFile; onChanged: () => vo
     setBusy(true);
     try { await file.uploaded(); toast.success("Marked as uploaded"); onChanged(); } catch (e) { fail(e); } finally { setBusy(false); }
   };
+  const again = async () => { setBusy(true); try { await file.redownload(); } catch (e) { fail(e); } finally { setBusy(false); } };
   return (
     <div className="space-y-2 rounded-xl border-2 border-brand bg-brand/5 p-4">
       <p className="font-bold">Upload the sheet from {when(file.pending.at)} on Meesho</p>
       <p className="text-sm">Then press the button. It is how this page knows Meesho's new stock.</p>
       <div className="flex flex-wrap gap-2">
         <Button disabled={busy} onClick={() => void done()}>I uploaded it on Meesho</Button>
+        <Button variant="outline" disabled={busy} onClick={() => void again()}><DownloadIcon className="mr-2 size-4" /> Download it again ({Object.keys(file.pending.known).length.toLocaleString("en-IN")} changed {Object.keys(file.pending.known).length === 1 ? "row" : "rows"})</Button>
         <Button variant="outline" disabled={busy} onClick={() => void file.discard().catch(fail)}>I won't use that sheet</Button>
       </div>
     </div>
