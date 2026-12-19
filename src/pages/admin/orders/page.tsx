@@ -27,6 +27,7 @@ import { Calendar } from "@/components/ui/calendar.tsx";
 import { toast } from "sonner";
 import { useState, useMemo, useEffect } from "react";
 import type { Id } from "@/lib/firebase-api";
+import { amazonLabelsPdf } from "./_components/amazon-labels.ts";
 import { PDFDocument } from "pdf-lib";
 import { ManualOrderDialog } from "./manual-order-dialog.tsx";
 import { buildPackList, packListText as packListTextOf } from "@/lib/pack-list";
@@ -449,25 +450,9 @@ function AdminOrdersPageInner() {
       const asIsLabels = labelPdfs.filter((e) => e.asIs);
       if (asIsLabels.length) {
         labelPdfs.splice(0, labelPdfs.length, ...labelPdfs.filter((e) => !e.asIs));
-        const amazonPdf = await PDFDocument.create();
-        for (const entry of asIsLabels) {
-          try {
-            if (entry.image) {
-              const isJpg = entry.image[0] === 0xff && entry.image[1] === 0xd8;
-              const img = isJpg ? await amazonPdf.embedJpg(entry.image) : await amazonPdf.embedPng(entry.image);
-              // The picture alone on a page of its own proportions, 4 inches wide.
-              const W = 288, H = (288 * img.height) / img.width;
-              amazonPdf.addPage([W, H]).drawImage(img, { x: 0, y: 0, width: W, height: H });
-            } else {
-              const pages = await amazonPdf.copyPages(entry.pdf!, entry.pdf!.getPageIndices());
-              pages.forEach((pg) => amazonPdf.addPage(pg));
-            }
-          } catch (error) {
-            loadErrors.push({ orderNumber: entry.orderNumber, error: error instanceof Error ? error.message : "Failed to copy Amazon label" });
-          }
-        }
-        const bytes = await amazonPdf.save();
-        const aUrl = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "application/pdf" }));
+        const made = await amazonLabelsPdf(asIsLabels);
+        loadErrors.push(...made.errors);
+        const aUrl = URL.createObjectURL(made.blob);
         const a = document.createElement("a");
         a.href = aUrl;
         a.download = `amazon-labels-${new Date().toISOString().slice(0, 10)}.pdf`;

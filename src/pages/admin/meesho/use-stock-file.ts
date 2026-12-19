@@ -110,4 +110,11 @@ export function finishedOnSale(sheet: Sheet, empty: string[]): string[] {
   const live = new Set(sheet.rows.filter((r) => r.stock > 0).map((r) => r.design));
   return [...new Set(empty.map((c) => tidyCode(c) || c))].filter((c) => live.has(c));
 }
+/** The finished designs, from the live shelf: a design set to 0 a moment ago is in. */
+export function finishedCodes(list: Array<{ key: string; has: boolean }>): string[] {
+  const has = new Set(list.filter((d) => d.has).map((d) => d.key));
+  return [...new Set(list.map((d) => d.key))].filter((k) => !has.has(k));
+}
+/** Listings this plan changes that the sheet already downloaded doesn't have, or has with another number. */
+export const notIn = (pending: Pending, plan: Plan) => [...plan.changes.values()].filter((c) => pending.known[c.row.sku] !== c.to).length;
 export const planAll = (sheet: Sheet, empty: string[], pieces: SheetPiece[], refill: Set<string>) => planSheet(sheet, pieces, finishedOnSale(sheet, empty), [], refill);

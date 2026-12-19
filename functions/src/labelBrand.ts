@@ -31,12 +31,10 @@ function courierLogoFile(courierName: string): string | null {
 }
 
 /**
- * The bottom of the order-id barcode's block in the right half (barcode plus
- * the "Reference ID" line under it), and how much white space follows it
- * before anything else is printed there. Rows are read as dark-pixel counts
- * and dark/light switches: a barcode row switches many times.
+ * The barcodes in the right half, top to bottom, as runs of rows.
+ * @returns the AWB barcode first, then the order id's
  */
-function findSlot(gray: Buffer, w: number, h: number) {
+function findBars(gray: Buffer, w: number, h: number) {
   const x0 = Math.floor(w * 0.5), x1 = w - Math.floor(w * 0.03);
   const dark = (x: number, y: number) => gray[y * w + x] < 110;
   const switches: number[] = [], ink: number[] = [];
@@ -54,6 +52,17 @@ function findSlot(gray: Buffer, w: number, h: number) {
     if (e - y + 1 >= minRun) bars.push([y, e]);
     y = e;
   }
+  return { x0, x1, dark, bars };
+}
+
+/**
+ * The bottom of the order-id barcode's block in the right half (barcode plus
+ * the "Reference ID" line under it), and how much white space follows it
+ * before anything else is printed there. Rows are read as dark-pixel counts
+ * and dark/light switches: a barcode row switches many times.
+ */
+function findSlot(gray: Buffer, w: number, h: number) {
+  const { x0, x1, dark, bars } = findBars(gray, w, h);
   if (!bars.length) return null;
   // Above the first barcode (the AWB): its "Courier: …" text, and above that
   // the white space beside the address. The logo sits at the bottom of that
@@ -85,6 +94,42 @@ function findSlot(gray: Buffer, w: number, h: number) {
   return { top: bottom - height, room: height, left, width: x1 - left };
 }
 
+/**
+ * Shadowfax's AWB number ("AWB: 3599…", the line under the AWB barcode) is too
+ * small for their pickup staff: printed 45% larger (owner, 19 Dec 2026), or as
+ * much as fits before the next thing printed below it or the label's edge.
+ */
+const AWB_SCALE = 1.45;
+async function largerAwb(label: Buffer, w: number, h: number): Promise<Buffer> {
+  const sharp = (await import("sharp")).default;
+  const gray = await sharp(label).greyscale().raw().toBuffer();
+  const { x0, x1, bars } = findBars(gray, w, h);
+  if (!bars.length) return label;
+  // Lighter than the barcode's test: the letters' soft edges move with them.
+  const ink = (x: number, y: number) => gray[y * w + x] < 225;
+  const rowInk = (y: number) => { for (let x = x0; x < x1; x++) if (ink(x, y)) return true; return false; };
+  let y = bars[0][1] + 1;
+  while (y < h && rowInk(y)) y++;             // the barcode's own last rows
+  while (y < h && !rowInk(y)) y++;
+  const top = y;
+  while (y < h && rowInk(y)) y++;
+  const height = y - top;
+  // One line of text, close under the barcode: anything else is not the AWB.
+  if (height < h * 0.006 || height > h * 0.04 || top - bars[0][1] > h * 0.04) return label;
+  let left = x1, right = x0;
+  for (let yy = top; yy < y; yy++) for (let x = x0; x < x1; x++) if (ink(x, yy)) { if (x < left) left = x; if (x > right) right = x; }
+  const width = right - left + 1;
+  let below = y; while (below < h && !rowInk(below)) below++;
+  const scale = Math.min(AWB_SCALE, (x1 - left) / width, (below - top - Math.round(h * 0.01)) / height);
+  if (scale <= 1.05) return label;
+  const big = await sharp(label).extract({ left, top, width, height })
+    .resize({ width: Math.round(width * scale), height: Math.round(height * scale), fit: "fill", kernel: "lanczos3" }).png().toBuffer();
+  return sharp(label).composite([
+    { input: { create: { width, height, channels: 3, background: "#ffffff" } }, left, top },
+    { input: big, left, top },
+  ]).png().toBuffer();
+}
+
 export async function brandShipmozoLabel(dataUrl: string, courierName: string): Promise<string> {
   try {
     const sharp = (await import("sharp")).default;
@@ -93,7 +138,10 @@ export async function brandShipmozoLabel(dataUrl: string, courierName: string): 
     const meta = await base.metadata();
     const w = meta.width || 0, h = meta.height || 0;
     if (!w || !h) return dataUrl;
-    const label = await base.png().toBuffer();
+    const plain = await base.png().toBuffer();
+    const label = /shadow\s*fax/i.test(courierName || "")
+      ? await largerAwb(plain, w, h).catch((e) => { console.error("[labelBrand] AWB left at its size:", e?.message || e); return plain; })
+      : plain;
     const layers: any[] = [];
 
     // Courier logo under the order-id barcode, scaled into the empty slot.

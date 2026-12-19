@@ -3,6 +3,7 @@ import { getFunctions, httpsCallable } from "firebase/functions";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button.tsx";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card.tsx";
+import { amazonLabelsPdf } from "./amazon-labels.ts";
 import { PrinterIcon, RefreshCwIcon, TruckIcon } from "lucide-react";
 
 /**
@@ -26,11 +27,13 @@ export function ShipmozoPanel({ order }: { order: any }) {
     try {
       const r = await call<{ label: string; awb: string }>("shipmozoLabel", { orderId });
       if (w && /amazon/i.test(String(order.courierName || ""))) {
-        // Amazon takes only its own label: the picture as it came, no page fitting.
-        w.document.title = `Label ${r.awb}`;
-        const img = w.document.createElement("img");
-        img.src = r.label;
-        w.document.body.appendChild(img);
+        // Amazon takes only its own label: the same PDF as the orders list's Print labels.
+        const bin = atob(r.label.replace(/^data:image\/\w+;base64,/, ""));
+        const made = await amazonLabelsPdf([{ orderNumber: String(order.orderNumber || ""), image: Uint8Array.from(bin, (c) => c.charCodeAt(0)) }]);
+        if (made.errors.length) throw new Error(made.errors[0].error);
+        const url = URL.createObjectURL(made.blob);
+        w.location.href = url;
+        setTimeout(() => URL.revokeObjectURL(url), 5 * 60_000);
       } else if (w) {
         w.document.title = `Label ${r.awb}`;
         // One 4×6 page: no browser margins (they print the date and "about:blank"),
