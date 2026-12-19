@@ -28,4 +28,6 @@ export function useDesignStock() {
   const byKey = useMemo(() => new Map((list || []).map((d) => [d.key, d])), [list]);
   return { list, byKey, error };
 }
+/** How many phone skins can still be cut from a design. A roll gives about one for each 20 cm. */
+export const skinsLeft = (d?: DesignStock) => (!d?.has ? 0 : d.unit === "sheets" ? Math.floor(d.left) : Math.max(1, Math.floor(d.left / ROLL_EMPTY_M + 1e-6)));
 export type Shelf = ReturnType<typeof useDesignStock>;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { bringUpToDate, linkByName, planSheet, readStockSheet, writeStockSheet, type Known, type Links, type Plan, type Sheet, type SheetPiece, type Unknown } from "./files.ts";
+import { bringUpToDate, linkByName, planSheet, readStockSheet, writeStockSheet, type Known, type Level, type Links, type Plan, type Sheet, type SheetPiece, type Unknown } from "./files.ts";
 
 /**
  * Meesho's inventory file, chosen once and kept on the server, so every
@@ -163,4 +163,4 @@ export function finishedCodes(list: Array<{ key: string; has: boolean }>): strin
 }
 /** Listings this plan changes that the sheet already downloaded doesn't have, or has with another number. */
 export const notIn = (pending: Pending, plan: Plan) => [...plan.changes.values()].filter((c) => pending.known[c.row.sku] !== c.to).length;
-export const planAll = (sheet: Sheet, empty: string[], pieces: SheetPiece[], refill: Set<string>) => planSheet(sheet, pieces, finishedOnSale(sheet, empty), [], refill);
+export const planAll = (sheet: Sheet, empty: string[], pieces: SheetPiece[], refill: Set<string>, level: (design: string) => Level) => planSheet(sheet, pieces, finishedOnSale(sheet, empty), [], refill, level);

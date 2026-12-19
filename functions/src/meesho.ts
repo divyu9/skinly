@@ -42,13 +42,13 @@ import { materialDemand, syncStockForDesign } from "./materials";
  *   meeshoScanners/{id}  a phone paired as the computer's scanner; used by the browsers only (firestore.rules)
  *   meeshoStock/{state, f0, f1…}  Meesho's inventory file (in parts: a document holds 1 MB) and what the
  *                      sheets uploaded since have changed, so every browser makes the same sheet
- *   settings/meesho    { clearanceOn, priceMatte, price3d, drawStock }
+ *   settings/meesho    { clearanceOn, priceMatte, price3d, drawStock, keepEach (stock shown on each phone on Meesho) }
  *
  * All but the scanners is read and written here only; firestore.rules has no
  * rule for these collections, so the client can't reach them.
  */
 
-const DEFAULTS = { clearanceOn: true, drawStock: true, priceMatte: 99, price3d: 149 };
+const DEFAULTS = { clearanceOn: true, drawStock: true, priceMatte: 99, price3d: 149, keepEach: 2 };
 /** Less roll than this (metres) doesn't make a phone skin. */
 const ROLL_EMPTY_M = 0.2;
 
@@ -173,6 +173,7 @@ async function settings() {
   return {
     clearanceOn: typeof s.clearanceOn === "boolean" ? s.clearanceOn : DEFAULTS.clearanceOn,
     drawStock: typeof s.drawStock === "boolean" ? s.drawStock : DEFAULTS.drawStock,
+    keepEach: Number(s.keepEach) >= 1 ? Number(s.keepEach) : DEFAULTS.keepEach,
     priceMatte: Number(s.priceMatte) > 0 ? Number(s.priceMatte) : DEFAULTS.priceMatte,
     price3d: Number(s.price3d) > 0 ? Number(s.price3d) : DEFAULTS.price3d,
   };
@@ -770,7 +771,7 @@ export const meeshoDesk = functionsV1.runWith({ memory: "1GB", timeoutSeconds: 1
     case "saveSettings": {
       const priceMatte = Math.round(Number(data?.priceMatte)), price3d = Math.round(Number(data?.price3d));
       if (!(priceMatte > 0) || !(price3d > 0)) throw new HttpsError("invalid-argument", "Both prices must be more than 0");
-      await db().doc("settings/meesho").set({ clearanceOn: data?.clearanceOn !== false, drawStock: data?.drawStock !== false, priceMatte, price3d, updatedAt: Date.now() }, { merge: true });
+      await db().doc("settings/meesho").set({ clearanceOn: data?.clearanceOn !== false, drawStock: data?.drawStock !== false, priceMatte, price3d, keepEach: Math.min(5, Math.max(1, Math.round(Number(data?.keepEach) || DEFAULTS.keepEach))), updatedAt: Date.now() }, { merge: true });
       return settings();
     }
     default: throw new HttpsError("invalid-argument", "Unknown action");

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { CheckCircle2Icon, ChevronLeftIcon, ChevronRightIcon, DownloadIcon, LoaderIcon, ScanLineIcon, SearchIcon, TrashIcon } from "lucide-react";
 import { Authenticated, AuthLoading, Unauthenticated } from "@/lib/firebase-hooks";
@@ -14,9 +14,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs.t
 import { loadCatalogue } from "@/lib/catalogue.ts";
 import { searchRows } from "@/lib/search-match";
 import { desk, DropZone, fail, lastSeen, Photo, when } from "./common.tsx";
-import { compareStock, isLinked, linkByName, meeshoNames, planSheet, readLabelPdf, readName, readReturnsCsv, setLinks, type Label, type Links, type Plan, type Sheet, type Unknown } from "./files.ts";
+import { compareStock, isLinked, levelFor, linkByName, meeshoNames, planSheet, readLabelPdf, readName, readReturnsCsv, setLinks, type Label, type Links, type Plan, type Sheet, type Unknown } from "./files.ts";
 import { finishedCodes, finishedOnSale, notIn, planAll, tidyCode, useStockFile, type StockFile } from "./use-stock-file.ts";
-import { useDesignStock, type Shelf } from "./use-design-stock.ts";
+import { skinsLeft, useDesignStock, type Shelf } from "./use-design-stock.ts";
 import { LinkSku } from "./LinkSku.tsx";
 import { Expected, type Mark } from "./Expected.tsx";
 import { signal } from "./beep.ts";
@@ -41,13 +41,14 @@ type Piece = {
   scannedAt: number; status: string; meesho: boolean; onMeesho: boolean; want: boolean; delta: number; soldAwb: string;
   clearance: { status: string; price: number; held: boolean } | null;
 };
-type Settings = { clearanceOn: boolean; drawStock: boolean; priceMatte: number; price3d: number };
+type Settings = { clearanceOn: boolean; drawStock: boolean; priceMatte: number; price3d: number; keepEach?: number };
+const KEEP_EACH = 2;
 type Totals = { all: number } & Record<string, number>;
 type State = { pieces: Piece[]; settings: Settings; totals?: Totals };
 
 // ── Labels ──────────────────────────────────────────────────────────────────
 
-function Labels({ shelf, index, onLink, onSaved, onPending }: { shelf: Shelf; index: ScanIndex; onLink: (l: Links) => Promise<void>; onSaved: () => void; onPending: (p: boolean) => void }) {
+function Labels({ stock, shelf, index, onLink, onSaved, onPending }: { stock: ReactNode; shelf: Shelf; index: ScanIndex; onLink: (l: Links) => Promise<void>; onSaved: () => void; onPending: (p: boolean) => void }) {
   const [labels, setLabels] = useState<Label[]>([]);
   const [source, setSource] = useState<"labels" | "returns_report">("labels");
   const [old, setOld] = useState(false);
@@ -120,10 +121,12 @@ function Labels({ shelf, index, onLink, onSaved, onPending }: { shelf: Shelf; in
               <div>
                 <p className="text-lg font-bold">Saved: {saved.added + saved.already} {saved.what}{saved.added + saved.already === 1 ? "" : "s"}</p>
                 {saved.already > 0 && <p className="text-sm">{saved.already} {saved.already === 1 ? "was" : "were"} here before, so no stock was taken again for {saved.already === 1 ? "it" : "them"}.</p>}
-                <p className="text-sm">Nothing more to press. You can open another tab or close this page.</p>
+                <p className="text-sm">{saved.what === "label" ? "The labels are stored. Next, download Meesho's new stock sheet below and upload it there." : "Nothing more to press. You can open another tab or close this page."}</p>
               </div>
             </div>
           )}
+
+          {saved?.what === "label" && stock}
 
           {pdfs.files.length > 0 && <ThankCards key={pdfs.n} files={pdfs.files} />}
 
@@ -300,11 +303,45 @@ const returnsSub = (ps: Piece[]) => { const bad = ps.filter((p) => p.status === 
 const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 const isoDay = (d: Date) => d.toLocaleDateString("en-CA");
 
+/** One button: what Meesho's stock should be now, as a sheet to upload there. In Returns, and after labels are saved. */
+function StockUpdate({ pieces, file, shelf, onLink, refresh, onChanged, settings, saving }: { pieces: Piece[]; file: StockFile; shelf: Shelf; onLink: (l: Links) => Promise<void>; refresh: () => Promise<State>; onChanged: () => void; settings: Settings; saving: number }) {
+  const [busy, setBusy] = useState(false);
+  const [made, setMade] = useState<{ plan: Plan; sheet: Sheet } | null>(null);
+  const each = settings.keepEach || KEEP_EACH;
+  const make = async (f?: File) => {
+    if (!shelf.list) { toast.error(shelf.error || "The website's stock is still loading. Try again in a moment."); return; }
+    setBusy(true);
+    try {
+      // Never from the copy shown at opening: a phone may have added a return since.
+      const [{ sheet, empty }, now] = await Promise.all([file.open(f), refresh()]);
+      const p = planAll(sheet, empty, now.pieces, compareStock(sheet, (d) => !!shelf.byKey.get(d)?.has).refill, (d) => levelFor(skinsLeft(shelf.byKey.get(d)), now.settings.keepEach || KEEP_EACH));
+      setMade({ plan: p, sheet });
+      if (!p.changes.size && !p.settled.length) { toast.info("Meesho's stock is already right. Nothing to upload."); return; }
+      await file.download(sheet, p);
+      toast.success("Sheet downloaded. Upload it on Meesho.");
+    } catch (e) { fail(e); } finally { setBusy(false); }
+  };
+
+  const waiting = pieces.filter((p) => p.delta !== 0).length;
+  return (
+    <Card>
+      <CardHeader><CardTitle>Meesho stock update</CardTitle></CardHeader>
+      <CardContent className="space-y-4">
+        <p className="text-sm text-muted-foreground">{waiting ? `${waiting} ${waiting === 1 ? "change is" : "changes are"} waiting, from every day so far.` : "No returned pieces are waiting."} In the same sheet, designs finished on the website go to 0, and every phone of a design you have goes up to {each}, so one order doesn't take it off sale. When {each} or fewer skins are left, all its phones come down to 1.</p>
+        {file.pending ? <><UploadedBox file={file} onChanged={() => { setMade(null); onChanged(); }} />
+          <div className="space-y-1"><Button variant="outline" className="h-11" disabled={busy || saving > 0} onClick={() => void make()}>{busy ? <LoaderIcon className="mr-2 size-4 animate-spin" /> : <DownloadIcon className="mr-2 size-4" />} Something changed? Download a new sheet</Button><p className="text-xs text-muted-foreground">It has the old changes too. Upload the new one instead.</p></div></>
+          : file.saved ? <Button className="h-12 w-full sm:w-auto" disabled={busy || saving > 0} onClick={() => void make()}>{busy ? <LoaderIcon className="mr-2 size-4 animate-spin" /> : <DownloadIcon className="mr-2 size-4" />} Download Meesho stock sheet</Button>
+            : <FilePicker file={file} busy={busy} onPick={(f) => void make(f)} />}
+        <AskSkus file={file} shelf={shelf} onLink={onLink} />
+        {made && <PlanList plan={made.plan} sheet={made.sheet} shelf={shelf} />}
+      </CardContent>
+    </Card>
+  );
+}
+
 function Returns({ pieces, file, shelf, onLink, refresh, onHere, onChanged, index, settings, marks, onMark, onSave, saving }: { saving: number; index: ScanIndex; settings: Settings; marks: Record<string, Mark | null>; onMark: (awb: string, m: Mark | null) => void; onSave: OnSave; onHere: (awb: string) => void; pieces: Piece[]; file: StockFile; shelf: Shelf; onLink: (l: Links) => Promise<void>; refresh: () => Promise<State>; onChanged: () => void }) {
   const [day, setDay] = useState(() => dayStart(new Date()));
   const [rows, setRows] = useState<Piece[] | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [made, setMade] = useState<{ plan: Plan; sheet: Sheet } | null>(null);
   // The 30 days up to `day`; a date chosen in the box also opens that date.
   const [picked, setPicked] = useState("");
   const from = new Date(day.getFullYear(), day.getMonth(), day.getDate() - 29).getTime();
@@ -322,38 +359,12 @@ function Returns({ pieces, file, shelf, onLink, refresh, onHere, onChanged, inde
     return () => { alive = false; };
   }, [day, from, pieces]);
 
-  const make = async (f?: File) => {
-    if (!shelf.list) { toast.error(shelf.error || "The website's stock is still loading. Try again in a moment."); return; }
-    setBusy(true);
-    try {
-      // Never from the copy shown at opening: a phone may have added a return since.
-      const [{ sheet, empty }, now] = await Promise.all([file.open(f), refresh()]);
-      const p = planAll(sheet, empty, now.pieces, compareStock(sheet, (d) => !!shelf.byKey.get(d)?.has).refill);
-      setMade({ plan: p, sheet });
-      if (!p.changes.size && !p.settled.length) { toast.info("Meesho's stock is already right. Nothing to upload."); return; }
-      await file.download(sheet, p);
-      toast.success("Sheet downloaded. Upload it on Meesho.");
-    } catch (e) { fail(e); } finally { setBusy(false); }
-  };
-
   const good = rows?.filter((p) => p.status !== "damaged").length || 0;
-  const waiting = pieces.filter((p) => p.delta !== 0).length;
   return (
     <div className="space-y-4">
       <Expected version={pieces} file={file} shelf={shelf} index={index} settings={settings} marks={marks} onMark={onMark} onSave={onSave} onHere={onHere} />
 
-      <Card>
-        <CardHeader><CardTitle>Meesho stock update</CardTitle></CardHeader>
-        <CardContent className="space-y-4">
-          <p className="text-sm text-muted-foreground">{waiting ? `${waiting} ${waiting === 1 ? "change is" : "changes are"} waiting, from every day so far.` : "No returned pieces are waiting."} In the same sheet, designs finished on the website go to 0, and phones that sold out go back to 1 while the website has the design.</p>
-          {file.pending ? <><UploadedBox file={file} onChanged={() => { setMade(null); onChanged(); }} />
-            <div className="space-y-1"><Button variant="outline" className="h-11" disabled={busy || saving > 0} onClick={() => void make()}>{busy ? <LoaderIcon className="mr-2 size-4 animate-spin" /> : <DownloadIcon className="mr-2 size-4" />} Something changed? Download a new sheet</Button><p className="text-xs text-muted-foreground">It has the old changes too. Upload the new one instead.</p></div></>
-            : file.saved ? <Button className="h-12 w-full sm:w-auto" disabled={busy || saving > 0} onClick={() => void make()}>{busy ? <LoaderIcon className="mr-2 size-4 animate-spin" /> : <DownloadIcon className="mr-2 size-4" />} Download Meesho stock sheet</Button>
-              : <FilePicker file={file} busy={busy} onPick={(f) => void make(f)} />}
-          <AskSkus file={file} shelf={shelf} onLink={onLink} />
-          {made && <PlanList plan={made.plan} sheet={made.sheet} shelf={shelf} />}
-        </CardContent>
-      </Card>
+      <StockUpdate pieces={pieces} file={file} shelf={shelf} onLink={onLink} refresh={refresh} onChanged={onChanged} settings={settings} saving={saving} />
 
       <Card>
         <CardHeader>
@@ -418,13 +429,14 @@ function Returns({ pieces, file, shelf, onLink, refresh, onHere, onChanged, inde
 
 const parseCodes = (s: string) => s.split(/[\s,]+/).filter(Boolean).map(tidyCode);
 
-function StockSheet({ pieces, fresh, file, shelf, onLink, linked, onChanged }: { pieces: Piece[]; fresh: boolean; file: StockFile; shelf: Shelf; onLink: (l: Links) => Promise<void>; linked: number; onChanged: () => void }) {
+function StockSheet({ settings, pieces, fresh, file, shelf, onLink, linked, onChanged }: { settings: Settings; pieces: Piece[]; fresh: boolean; file: StockFile; shelf: Shelf; onLink: (l: Links) => Promise<void>; linked: number; onChanged: () => void }) {
   const [data, setData] = useState<{ sheet: Sheet; empty: string[] } | null>(null);
   const [skip, setSkip] = useState<Set<string>>(new Set());
   const [zeroText, setZeroText] = useState("");
   const [setText, setSetText] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const each = settings.keepEach || KEEP_EACH;
   const typed = useMemo(() => parseCodes(zeroText), [zeroText]);
   const sets = useMemo(() => setText.split(/[\s,]+/).filter(Boolean).map((x) => {
     const [c, q] = x.split("="); const code = tidyCode(c || "");
@@ -439,8 +451,8 @@ function StockSheet({ pieces, fresh, file, shelf, onLink, linked, onChanged }: {
   const plan = useMemo(() => {
     if (!data || !shelf.list) return null;
     const zero = [...offers.filter((c) => !skip.has(c)), ...typedCodes].filter((c) => !setCodes.some((s) => s.code === c));
-    return planSheet(data.sheet, pieces, zero, setCodes, compareStock(data.sheet, (d) => !!shelf.byKey.get(d)?.has).refill);
-  }, [data, shelf, pieces, offers, skip, typedCodes, setCodes]);
+    return planSheet(data.sheet, pieces, zero, setCodes, compareStock(data.sheet, (d) => !!shelf.byKey.get(d)?.has).refill, (d) => levelFor(skinsLeft(shelf.byKey.get(d)), each));
+  }, [data, shelf, pieces, offers, skip, typedCodes, setCodes, each]);
 
   // A sheet waits to be marked as uploaded, and something changed after it was made.
   const newer = plan && file.pending ? notIn(file.pending, plan) : 0;
@@ -652,10 +664,11 @@ function SettingsCard({ settings, onSaved }: { settings: Settings; onSaved: () =
   const [draw, setDraw] = useState(settings.drawStock);
   const [matte, setMatte] = useState(String(settings.priceMatte));
   const [three, setThree] = useState(String(settings.price3d));
+  const [each, setEach] = useState(String(settings.keepEach || KEEP_EACH));
   const [busy, setBusy] = useState(false);
   const save = async () => {
     setBusy(true);
-    try { await desk("saveSettings", { clearanceOn: on, drawStock: draw, priceMatte: Number(matte), price3d: Number(three) }); toast.success("Saved"); onSaved(); }
+    try { await desk("saveSettings", { clearanceOn: on, drawStock: draw, priceMatte: Number(matte), price3d: Number(three), keepEach: Number(each) }); toast.success("Saved"); onSaved(); }
     catch (e) { fail(e); } finally { setBusy(false); }
   };
   return (
@@ -669,7 +682,8 @@ function SettingsCard({ settings, onSaved }: { settings: Settings; onSaved: () =
           <div className="space-y-1"><FieldLabel htmlFor="p3">3D price ₹</FieldLabel><Input id="p3" inputMode="numeric" className="w-28" value={three} onChange={(e) => setThree(e.target.value.replace(/\D/g, ""))} /></div>
         </div>
         <p className="text-sm text-muted-foreground">These are filled in when you scan a return. You can change both for a single piece.</p>
-        <Button disabled={busy || !Number(matte) || !Number(three)} onClick={() => void save()}>Save</Button>
+        <div className="space-y-1"><FieldLabel htmlFor="ke">Stock to show on each phone on Meesho</FieldLabel><Input id="ke" inputMode="numeric" className="w-28" value={each} onChange={(e) => setEach(e.target.value.replace(/[^1-5]/g, "").slice(-1))} /><p className="text-sm text-muted-foreground">1 to 5. When that many skins or fewer are left of a design, all its phones go to 1 in the next sheet, and to 0 when it is finished.</p></div>
+        <Button disabled={busy || !Number(matte) || !Number(three) || !Number(each)} onClick={() => void save()}>Save</Button>
       </CardContent>
     </Card>
   );
@@ -769,10 +783,10 @@ export function MeeshoDesk() {
           <TabsContent value="scan" forceMount className="data-[state=inactive]:hidden"><ScanReturn request={request} settings={state.settings} index={index} shelf={shelf} onLink={link} onSave={save} refused={refused} file={file} /></TabsContent>
           <TabsContent value="returns"><Returns index={index} settings={state.settings} marks={marks} onMark={mark} onSave={save} saving={queue.waiting} pieces={state.pieces} file={file} shelf={shelf} onLink={link} refresh={refresh} onHere={(awb) => { setRequest({ awb, n: Date.now() }); setTab("scan"); window.scrollTo(0, 0); }} onChanged={load} /></TabsContent>
           {/* Labels read but not saved yet survive a look at another tab. */}
-          <TabsContent value="labels" forceMount={unsaved || undefined} className="data-[state=inactive]:hidden"><Labels index={index} onPending={setUnsaved} shelf={shelf} onLink={link} onSaved={() => { load(); void index.refresh().catch(() => {}); }} /></TabsContent>
+          <TabsContent value="labels" forceMount={unsaved || undefined} className="data-[state=inactive]:hidden"><Labels stock={<StockUpdate pieces={state.pieces} file={file} shelf={shelf} onLink={link} refresh={refresh} onChanged={load} settings={state.settings} saving={queue.waiting} />} index={index} onPending={setUnsaved} shelf={shelf} onLink={link} onSaved={() => { load(); void index.refresh().catch(() => {}); }} /></TabsContent>
           <TabsContent value="pieces"><Pieces pieces={state.pieces} totals={state.totals} onChanged={load} /></TabsContent>
           <TabsContent value="shelf"><ShelfStock shelf={shelf} file={file} pieces={state.pieces} onSheet={() => { setTab("sheet"); window.scrollTo(0, 0); }} /></TabsContent>
-          <TabsContent value="sheet"><StockSheet pieces={state.pieces} fresh={fresh && !queue.waiting} file={file} shelf={shelf} onLink={link} linked={linked} onChanged={load} /></TabsContent>
+          <TabsContent value="sheet"><StockSheet settings={state.settings} pieces={state.pieces} fresh={fresh && !queue.waiting} file={file} shelf={shelf} onLink={link} linked={linked} onChanged={load} /></TabsContent>
           <TabsContent value="insights"><Insights index={index} shelf={shelf} /></TabsContent>
           <TabsContent value="settings"><SettingsCard key={JSON.stringify(state.settings)} settings={state.settings} onSaved={load} /></TabsContent>
         </Tabs>

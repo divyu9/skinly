@@ -293,7 +293,7 @@ export function compareStock(sheet: Sheet, has: (design: string) => boolean) {
 
 export type SheetPiece = { id: string; sku: string; want: boolean; delta: number };
 /** Why a listing is in the sheet, one entry per listing (per piece for returns and sales). */
-export type Why = "added" | "removed" | "zeroed" | "refilled" | "restocked";
+export type Why = "added" | "removed" | "zeroed" | "refilled" | "lowered" | "restocked";
 export type PlanItem = { row: SheetRow; to: number };
 export type Plan = {
   items: Record<Why, PlanItem[]>;
@@ -301,8 +301,18 @@ export type Plan = {
   /** Pieces this sheet settles, and whether Meesho's count then holds them. */
   settled: Array<{ id: string; onMeesho: boolean }>;
   notFound: SheetPiece[];
-  added: number; removed: number; zeroed: number; restocked: number; refilled: number;
+  added: number; removed: number; zeroed: number; restocked: number; refilled: number; lowered: number;
 };
+
+/**
+ * What every phone of a design shows on Meesho. A phone that sells its only
+ * piece goes to 0 and off sale until the next sheet, and the next order often
+ * comes for that same phone (owner, 19 Dec 2026), so each shows `each` (2).
+ * Once no more than that many skins are left to cut, every phone comes down to
+ * 1: one phone's orders alone can then never ask for more than there is.
+ */
+export type Level = { each: number; low: boolean };
+export const levelFor = (skinsLeft: number, each: number): Level => (skinsLeft > each ? { each, low: false } : { each: 1, low: true });
 
 /**
  * What to write in "YOUR STOCK COUNT" (it replaces Meesho's number, so it is
@@ -311,16 +321,16 @@ export type Plan = {
  *   one sold on Clearance        current − 1
  *   a finished design            0, plus any ready pieces of that exact SKU
  *   a restocked design           the number typed, plus its ready pieces
- *   a phone that sold its 1      1 again, while the website has the design (`refill`)
+ *   any phone of a design on sale (`refill`): up to its `level`; down to 1 (plus ready pieces) when few skins are left
  */
-export function planSheet(sheet: Sheet, pieces: SheetPiece[], zero: string[], set: Array<{ code: string; qty: number }>, refill: Set<string> = new Set()): Plan {
+export function planSheet(sheet: Sheet, pieces: SheetPiece[], zero: string[], set: Array<{ code: string; qty: number }>, refill: Set<string> = new Set(), level: (design: string) => Level = () => ({ each: 1, low: false })): Plan {
   const exact = new Map<string, SheetRow>(), loose = new Map<string, SheetRow>();
   for (const row of sheet.rows) {
     if (!exact.has(row.sku)) exact.set(row.sku, row);
     const k = pieceKey(row.sku);
     if (!loose.has(k)) loose.set(k, row);
   }
-  const plan: Plan = { items: { added: [], removed: [], zeroed: [], refilled: [], restocked: [] }, changes: new Map(), settled: [], notFound: [], added: 0, removed: 0, zeroed: 0, restocked: 0, refilled: 0 };
+  const plan: Plan = { items: { added: [], removed: [], zeroed: [], refilled: [], lowered: [], restocked: [] }, changes: new Map(), settled: [], notFound: [], added: 0, removed: 0, zeroed: 0, restocked: 0, refilled: 0, lowered: 0 };
   const moved: Array<{ why: "added" | "removed"; row: SheetRow }> = [];
   const delta = new Map<number, number>(), ready = new Map<number, number>();
   for (const p of pieces) {
@@ -342,17 +352,23 @@ export function planSheet(sheet: Sheet, pieces: SheetPiece[], zero: string[], se
     if (row.design && zeros.has(row.design)) to = keep;
     // Nord CE 5G listings carry the wrong photo (Nov 2026): they are never restocked.
     else if (row.design && sets.has(row.design) && !/Nord-CE-5G$/i.test(row.sku)) to = sets.get(row.design)! + keep;
-    else if (delta.get(row.r)) {
+    else {
+    if (delta.get(row.r)) {
       to = Math.max(0, row.stock + delta.get(row.r)!);
       // A cut skin's listing never goes past its ready pieces + 1 from the shelf, unless it was higher already:
       // the admin may have added the same return on Meesho by hand before it was scanned here.
       if (parseSku(row.sku)) to = Math.min(to, Math.max(row.stock, keep + 1));
     }
-    else if (row.stock === 0 && refill.has(row.design) && canRefill(row.sku)) to = 1;
+    if (refill.has(row.design) && canRefill(row.sku)) {
+      const l = level(row.design), now = to ?? row.stock;
+      if (now < l.each) to = Math.max(l.each, keep);
+      else if (l.low && now > l.each + keep) to = l.each + keep;
+    }
+    }
     // A worked-out count may be off by one, so its number is written even when it looks the same.
     if (to === null || (to === row.stock && !row.est)) continue;
-    const why: Why | null = row.design && zeros.has(row.design) ? "zeroed" : row.design && sets.has(row.design) ? "restocked" : row.stock === 0 && !delta.get(row.r) ? "refilled" : null;
-    if (why) { plan.items[why].push({ row, to }); if (why === "zeroed") plan.zeroed++; else if (why === "restocked") plan.restocked++; else plan.refilled++; }
+    const why: Why | null = row.design && zeros.has(row.design) ? "zeroed" : row.design && sets.has(row.design) ? "restocked" : delta.get(row.r) || to === row.stock ? null : to > row.stock ? "refilled" : "lowered";
+    if (why) { plan.items[why].push({ row, to }); if (why === "zeroed") plan.zeroed++; else if (why === "restocked") plan.restocked++; else if (why === "lowered") plan.lowered++; else plan.refilled++; }
     plan.changes.set(row.r, { row, to });
   }
   for (const m of moved) plan.items[m.why].push({ row: m.row, to: plan.changes.get(m.row.r)?.to ?? m.row.stock });

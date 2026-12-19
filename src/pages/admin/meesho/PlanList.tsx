@@ -24,7 +24,8 @@ const WHY: Array<[Why, (n: number) => string]> = [
   ["added", (n) => `returned ${n === 1 ? "piece" : "pieces"} added`],
   ["removed", (n) => `sold or removed ${n === 1 ? "piece" : "pieces"} taken off`],
   ["zeroed", (n) => `${n === 1 ? "listing" : "listings"} of finished designs lowered`],
-  ["refilled", (n) => `sold-out ${n === 1 ? "phone" : "phones"} back to 1, because the website still has the design`],
+  ["refilled", (n) => `${n === 1 ? "phone" : "phones"} raised, so one order doesn't take ${n === 1 ? "it" : "them"} off sale`],
+  ["lowered", (n) => `${n === 1 ? "phone" : "phones"} down to 1, because only a few skins of the design are left`],
   ["restocked", (n) => `${n === 1 ? "listing" : "listings"} of restocked designs set`],
 ];
 
@@ -33,7 +34,7 @@ export function PlanList({ plan, sheet, shelf }: { plan: Plan; sheet: Sheet; she
   const names = useMemo(() => meeshoNames(sheet), [sheet]);
   return (
     <div className="space-y-2">
-      {WHY.filter(([k]) => k !== "restocked" || plan.items.restocked.length).map(([why, text]) => {
+      {WHY.filter(([k]) => (k !== "restocked" && k !== "lowered") || plan.items[k].length).map(([why, text]) => {
         const items = plan.items[why];
         const groups = new Map<string, PlanItem[]>();
         for (const i of items) { const k = i.row.design || i.row.sku; groups.set(k, [...(groups.get(k) || []), i]); }
