@@ -1,3 +1,4 @@
+import { gunzipSync, gzipSync } from "zlib";
 import * as admin from "firebase-admin";
 import * as functionsV1 from "firebase-functions/v1";
 import { HttpsError } from "firebase-functions/v1/https";
@@ -39,6 +40,8 @@ import { materialDemand, syncStockForDesign } from "./materials";
  *   meeshoLinks/skus   { json: {"878607436": ["M-96", "Realme C65"]} }: what a SKU that is only a number is
  *                      (one document: there are ~2,200 of them). ["-", ""] means not a phone skin.
  *   meeshoScanners/{id}  a phone paired as the computer's scanner; used by the browsers only (firestore.rules)
+ *   meeshoStock/{state, f0, f1…}  Meesho's inventory file (in parts: a document holds 1 MB) and what the
+ *                      sheets uploaded since have changed, so every browser makes the same sheet
  *   settings/meesho    { clearanceOn, priceMatte, price3d, drawStock }
  *
  * All but the scanners is read and written here only; firestore.rules has no
@@ -639,6 +642,60 @@ async function sheetUploaded(data: any) {
   return { ok: true, pieces: n };
 }
 
+/**
+ * Meesho's inventory file, shared by every browser the admin uses. It was kept
+ * only in the browser it was chosen in, so another one could make no sheet and
+ * finished designs stayed on sale (L-321, 19 Dec 2026).
+ *   known    { sku: { stock, at } }: counts set by the sheets uploaded since the file
+ *   pending  the sheet downloaded last, until "I uploaded it"
+ */
+const PART = 900_000;
+const stockCol = () => db().collection("meeshoStock");
+const pack = (v: unknown) => gzipSync(Buffer.from(JSON.stringify(v)));
+const unpack = (b: any) => (b ? JSON.parse(gunzipSync(Buffer.from(b)).toString()) : null);
+
+async function stockState(data: any) {
+  const s = (await stockCol().doc("state").get()).data() as any;
+  if (!s?.id) return { file: null };
+  const out = { file: { id: s.id, name: s.name, at: s.at }, known: unpack(s.known) || {}, pending: unpack(s.pending) };
+  if (String(data?.have || "") === s.id) return out;
+  const parts = await db().getAll(...Array.from({ length: s.parts }, (_, i) => stockCol().doc(`f${i}`)));
+  // A part written by a newer file while this was read: the page asks again.
+  if (parts.some((p) => p.data()?.id !== s.id)) throw new HttpsError("aborted", "The inventory file was just changed. Refresh the page.");
+  return { ...out, data: Buffer.concat(parts.map((p) => Buffer.from(p.data()!.b))).toString("base64") };
+}
+
+async function saveStockFile(data: any, uid: string) {
+  const buf = Buffer.from(String(data?.data || ""), "base64");
+  if (buf.length < 1000 || buf.length > 7_000_000 || buf.subarray(0, 2).toString() !== "PK") throw new HttpsError("invalid-argument", "This is not an .xlsx file");
+  const at = Math.min(Date.now(), Number(data?.at) || Date.now());
+  const before = (await stockCol().doc("state").get()).data() as any;
+  // A browser handing over the copy it already had never replaces a newer file.
+  if (data?.handover === true && before?.id && Number(before.at) >= at) return { id: "", kept: true };
+  const id = stockCol().doc().id, parts = Math.ceil(buf.length / PART);
+  for (let i = 0; i < parts; i++) await stockCol().doc(`f${i}`).set({ id, b: buf.subarray(i * PART, (i + 1) * PART) });
+  await stockCol().doc("state").set({
+    id, parts, at, name: String(data?.name || "Inventory.xlsx").slice(0, 120), updatedAt: Date.now(), by: uid,
+    known: pack(data?.known || {}), pending: data?.pending ? pack(data.pending) : null,
+  });
+  return { id };
+}
+
+/** A sheet was downloaded (`pending`), thrown away (null), or is on Meesho now (`done`). */
+async function saveStockSheet(data: any) {
+  const ref = stockCol().doc("state");
+  return db().runTransaction(async (tx) => {
+    const s = (await tx.get(ref)).data() as any;
+    if (!s?.id || s.id !== String(data?.id || "")) throw new HttpsError("failed-precondition", "The inventory file was changed in another browser. Refresh the page.");
+    if (data?.done !== true) { tx.update(ref, { pending: data?.pending ? pack(data.pending) : null, updatedAt: Date.now() }); return { ok: true }; }
+    const p = unpack(s.pending), known = unpack(s.known) || {};
+    if (!p || p.at !== Number(data?.at)) throw new HttpsError("failed-precondition", "That sheet was already marked, or a newer one was made. Refresh the page.");
+    for (const [sku, stock] of Object.entries(p.known || {})) known[sku] = { stock, at: p.at };
+    tx.update(ref, { known: pack(known), pending: null, updatedAt: Date.now() });
+    return { ok: true, known };
+  });
+}
+
 /** Take a piece out (lost, damaged, sold elsewhere), from Clearance too. */
 async function removePiece(data: any) {
   const ref = db().collection("meeshoPieces").doc(String(data?.id || "-"));
@@ -697,6 +754,9 @@ export const meeshoDesk = functionsV1.runWith({ memory: "1GB", timeoutSeconds: 1
     case "packLog": return packLog();
     case "sheetData": { const [codes, sold] = await Promise.all([emptyDesigns(), salesSince(data)]); return { codes, ...sold }; }
     case "sheetUploaded": return sheetUploaded(data);
+    case "stockState": return stockState(data);
+    case "saveStockFile": return saveStockFile(data, uid);
+    case "saveStockSheet": return saveStockSheet(data);
     case "removePiece": return removePiece(data);
     case "zeroWebsite": return zeroWebsite(data);
     case "saveSettings": {

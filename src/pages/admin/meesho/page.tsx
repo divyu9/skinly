@@ -270,11 +270,16 @@ function AskSkus({ file, shelf, onLink }: { file: StockFile; shelf: Shelf; onLin
 
 function FilePicker({ file, busy, onPick }: { file: StockFile; busy: boolean; onPick: (f: File) => void }) {
   const s = file.saved;
+  if (s === undefined) return <p className="flex items-center gap-2 text-sm"><LoaderIcon className="size-4 animate-spin" /> Getting Meesho's inventory file…</p>;
   return (
+    <div className="space-y-2">
+    {file.error && <p className="text-sm text-destructive">{file.error}</p>}
+    {!s && <p role="alert" className="rounded-xl border-2 border-red-600 bg-red-50 p-3 text-sm text-red-950"><b>No sheet can be made yet: Meesho's inventory file is missing.</b> Download it on Meesho (Inventory, Bulk Stock Update) and choose it here. After that every browser and phone has it.</p>}
     <DropZone accept=".xlsx" busy={busy} onFiles={(f) => onPick(f[0])}>
-      <span className="text-sm font-semibold">{s ? "Change the inventory file" : "Choose Meesho's inventory file (.xlsx), only this once"}</span>
+      <span className="text-sm font-semibold">{s ? "Change the inventory file" : "Choose Meesho's inventory file (.xlsx)"}</span>
       {s && <span className="text-xs text-muted-foreground">Using {s.name} from {when(s.at)}. Change it when you add listings, or change stock on Meesho yourself.</span>}
     </DropZone>
+    </div>
   );
 }
 
@@ -331,7 +336,7 @@ function Returns({ pieces, file, shelf, onLink, refresh, onHere, onChanged, inde
           {file.pending ? <><UploadedBox file={file} onChanged={() => { setMade(null); onChanged(); }} />
             <div className="space-y-1"><Button variant="outline" className="h-11" disabled={busy || saving > 0} onClick={() => void make()}>{busy ? <LoaderIcon className="mr-2 size-4 animate-spin" /> : <DownloadIcon className="mr-2 size-4" />} Something changed? Download a new sheet</Button><p className="text-xs text-muted-foreground">It has the old changes too. Upload the new one instead.</p></div></>
             : file.saved ? <Button className="h-12 w-full sm:w-auto" disabled={busy || saving > 0} onClick={() => void make()}>{busy ? <LoaderIcon className="mr-2 size-4 animate-spin" /> : <DownloadIcon className="mr-2 size-4" />} Download Meesho stock sheet</Button>
-              : file.saved === null ? <FilePicker file={file} busy={busy} onPick={(f) => void make(f)} /> : null}
+              : <FilePicker file={file} busy={busy} onPick={(f) => void make(f)} />}
           <AskSkus file={file} shelf={shelf} onLink={onLink} />
           {made && <PlanList plan={made.plan} sheet={made.sheet} shelf={shelf} />}
         </CardContent>
@@ -547,6 +552,12 @@ export function ShelfStock({ shelf, file, pieces, onSheet }: { shelf: Shelf; fil
       <CardHeader><CardTitle>Skinly stock, live</CardTitle></CardHeader>
       <CardContent className="space-y-4">
         <p className="text-sm text-muted-foreground">One sheet makes one skin for any phone. It comes off here when goskinly.com sells it or a Meesho label is uploaded.{!meesho && " Choose Meesho's inventory file in Returns once to see Meesho's side here."}</p>
+        {file.saved === null && (
+          <div role="alert" className="space-y-2 rounded-xl border-2 border-red-600 bg-red-50 p-4 text-sm text-red-950">
+            <p><b>Meesho's inventory file is missing, so no stock sheet can be made.</b> A design set to 0 here stays on sale on Meesho.</p>
+            <Button className="h-11" onClick={onSheet}>Choose it in Stock sheet</Button>
+          </div>
+        )}
         {toZero.length > 0 && (
           <div role="status" className="space-y-2 rounded-xl border-2 border-red-600 bg-red-50 p-4 text-sm text-red-950">
             <p className="font-semibold">{toZero.length} finished {toZero.length === 1 ? "design is" : "designs are"} still on sale on Meesho: {toZero.slice(0, 12).join(", ")}{toZero.length > 12 ? "…" : ""}</p>
