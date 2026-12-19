@@ -315,6 +315,8 @@ export type Plan = {
   settled: Array<{ id: string; onMeesho: boolean }>;
   notFound: SheetPiece[];
   added: number; removed: number; zeroed: number; restocked: number; refilled: number; lowered: number;
+  /** Written with the number it already has, as far as is known: a sale there was only worked out from a label. */
+  same: number;
 };
 
 /**
@@ -343,7 +345,7 @@ export function planSheet(sheet: Sheet, pieces: SheetPiece[], zero: string[], se
     const k = pieceKey(row.sku);
     if (!loose.has(k)) loose.set(k, row);
   }
-  const plan: Plan = { items: { added: [], removed: [], zeroed: [], refilled: [], lowered: [], restocked: [] }, changes: new Map(), settled: [], notFound: [], added: 0, removed: 0, zeroed: 0, restocked: 0, refilled: 0, lowered: 0 };
+  const plan: Plan = { items: { added: [], removed: [], zeroed: [], refilled: [], lowered: [], restocked: [] }, changes: new Map(), settled: [], notFound: [], added: 0, removed: 0, zeroed: 0, restocked: 0, refilled: 0, lowered: 0, same: 0 };
   const moved: Array<{ why: "added" | "removed"; row: SheetRow }> = [];
   const delta = new Map<number, number>(), ready = new Map<number, number>();
   for (const p of pieces) {
@@ -380,7 +382,8 @@ export function planSheet(sheet: Sheet, pieces: SheetPiece[], zero: string[], se
     }
     // A worked-out count may be off by one, so its number is written even when it looks the same.
     if (to === null || (to === row.stock && !row.est)) continue;
-    const why: Why | null = row.design && zeros.has(row.design) ? "zeroed" : row.design && sets.has(row.design) ? "restocked" : delta.get(row.r) || to === row.stock ? null : to > row.stock ? "refilled" : "lowered";
+    if (to === row.stock) plan.same++;
+    const why: Why | null = to === row.stock ? null : row.design && zeros.has(row.design) ? "zeroed" : row.design && sets.has(row.design) ? "restocked" : delta.get(row.r) ? null : to > row.stock ? "refilled" : "lowered";
     if (why) { plan.items[why].push({ row, to }); if (why === "zeroed") plan.zeroed++; else if (why === "restocked") plan.restocked++; else if (why === "lowered") plan.lowered++; else plan.refilled++; }
     plan.changes.set(row.r, { row, to });
   }
@@ -404,7 +407,7 @@ export function bringUpToDate(sheet: Sheet, fileAt: number, known: Known, sales:
       const k = known[row.sku];
       const at = k ? k.at : fileAt;
       const gone = sold.size ? (sold.get(row.sku) || []).filter((s) => s.at > at).reduce((n, s) => n + s.qty, 0) : 0;
-      return k || gone ? { ...row, stock: Math.max(0, (k ? k.stock : row.stock) - gone), est: true } : row;
+      return k || gone ? { ...row, stock: Math.max(0, (k ? k.stock : row.stock) - gone), est: gone > 0 } : row;
     }),
   };
 }

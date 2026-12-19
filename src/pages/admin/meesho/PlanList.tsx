@@ -61,6 +61,8 @@ export function PlanList({ plan, sheet, shelf }: { plan: Plan; sheet: Sheet; she
           </details>
         );
       })}
+      {plan.same > 0 && <p className="px-3 py-1.5 text-sm text-muted-foreground"><b className="tabular-nums">{plan.same}</b> {plan.same === 1 ? "listing" : "listings"} sold lately, written again with the same number to be sure Meesho has it.</p>}
+      {!plan.changes.size && !plan.settled.length && <p className="rounded-lg bg-green-50 px-3 py-2 text-sm font-semibold text-green-900">Meesho's stock is right. There is nothing to upload.</p>}
       {plan.notFound.length > 0 && (
         <div className="text-sm text-amber-800"><p className="font-medium">Not in the inventory file, so not changed. Choose a new file if these are new listings:</p>{plan.notFound.map((p) => <p key={p.id} className="break-all font-mono text-xs">{p.sku}</p>)}</div>
       )}

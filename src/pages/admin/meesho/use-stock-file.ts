@@ -172,6 +172,12 @@ export function finishedOnSale(sheet: Sheet, empty: string[]): string[] {
   const live = new Set(sheet.rows.filter((r) => r.stock > 0).map((r) => r.design));
   return [...new Set(empty.map((c) => tidyCode(c) || c))].filter((c) => live.has(c));
 }
+/** Of those, the ones a sheet must lower: a design whose only count on Meesho is a returned piece is right as it is. */
+export function mustZero(sheet: Sheet, empty: string[], pieces: SheetPiece[]): string[] {
+  const all = finishedOnSale(sheet, empty);
+  const down = new Set(planSheet(sheet, pieces, all, []).items.zeroed.filter((i) => i.to < i.row.stock).map((i) => i.row.design));
+  return all.filter((c) => down.has(c));
+}
 /** The finished designs, from the live shelf: a design set to 0 a moment ago is in. */
 export function finishedCodes(list: Array<{ key: string; has: boolean }>): string[] {
   const has = new Set(list.filter((d) => d.has).map((d) => d.key));

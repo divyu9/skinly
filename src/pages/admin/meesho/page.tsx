@@ -15,7 +15,7 @@ import { loadCatalogue } from "@/lib/catalogue.ts";
 import { searchRows } from "@/lib/search-match";
 import { desk, DropZone, fail, lastSeen, Photo, when } from "./common.tsx";
 import { compareStock, isLinked, levelFor, linkByName, meeshoNames, planSheet, readLabelPdf, readName, readReturnsCsv, setLinks, type Label, type Links, type Plan, type Sheet, type Unknown } from "./files.ts";
-import { finishedCodes, finishedOnSale, notIn, planAll, tidyCode, useStockFile, type StockFile } from "./use-stock-file.ts";
+import { finishedCodes, mustZero, notIn, planAll, tidyCode, useStockFile, type StockFile } from "./use-stock-file.ts";
 import { skinsLeft, useDesignStock, type Shelf } from "./use-design-stock.ts";
 import { LinkSku } from "./LinkSku.tsx";
 import { Expected, type Mark } from "./Expected.tsx";
@@ -449,7 +449,7 @@ function StockSheet({ settings, pieces, fresh, file, shelf, onLink, linked, onCh
   const setCodes = useMemo(() => sets.filter((s): s is { code: string; qty: number } => !!s), [sets]);
 
   const names = useMemo(() => (data ? meeshoNames(data.sheet) : null), [data]);
-  const offers = useMemo(() => (data ? finishedOnSale(data.sheet, shelf.list ? finishedCodes(shelf.list) : data.empty) : []), [data, shelf.list]);
+  const offers = useMemo(() => (data ? mustZero(data.sheet, shelf.list ? finishedCodes(shelf.list) : data.empty, pieces) : []), [data, shelf.list, pieces]);
   const plan = useMemo(() => {
     if (!data || !shelf.list) return null;
     const zero = [...offers.filter((c) => !skip.has(c)), ...typedCodes].filter((c) => !setCodes.some((s) => s.code === c));
@@ -565,7 +565,7 @@ export function ShelfStock({ shelf, file, pieces, onSheet }: { shelf: Shelf; fil
 
   const check = new Set(meesho?.offMeesho || []);
   // Finished here, still for sale on Meesho: only the stock sheet can take them off there.
-  const toZero = sheet ? finishedOnSale(sheet, finishedCodes(shelf.list)) : [];
+  const toZero = sheet ? mustZero(sheet, finishedCodes(shelf.list), pieces) : [];
   const base = meesho && onlyMeesho ? shelf.list.filter((d) => meesho.count.has(d.key)) : shelf.list;
   const groups = {
     all: base, low: base.filter((d) => d.has && d.left <= LOW[d.unit]), out: base.filter((d) => !d.has), check: base.filter((d) => check.has(d.key)),
