@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { AlertTriangleIcon, LightbulbIcon } from "lucide-react";
 import { Button } from "@/components/ui/button.tsx";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card.tsx";
 import { loadCatalogue } from "@/lib/catalogue.ts";
-import { Photo } from "./common.tsx";
-import { countUp, type Tally } from "./count-sales.ts";
+import { toast } from "sonner";
+import { desk, DropZone, fail, lastSeen, Photo, when } from "./common.tsx";
+import { readOrdersCsv, type MeeshoOrder } from "./files.ts";
+import { countUp, withOrders, type History, type Tally } from "./count-sales.ts";
 import type { ScanIndex } from "./scan-index.ts";
 import type { Shelf } from "./use-design-stock.ts";
 import { tidyCode } from "./use-stock-file.ts";
@@ -43,7 +45,31 @@ function Ranked({ rows, photo, extra }: { rows: Tally[]; photo?: (t: Tally) => s
 
 /** What Meesho's labels and returns say about what to make, restock and fix. Worked out here from the page's own copy. */
 export function Insights({ index, shelf }: { index: ScanIndex; shelf: Shelf }) {
-  const [days, setDays] = useState<7 | 30 | 60>(30);
+  const [days, setDays] = useState<7 | 30 | 60 | 0>(30);
+  const [history, setHistory] = useState<History | null>(() => lastSeen.get("orders") || null);
+  const [busy, setBusy] = useState(false);
+  const readHistory = useCallback(async () => {
+    let r = await desk("orders");
+    for (let i = 0; r.more && i < 10; i++) r = await desk("orders");
+    lastSeen.set("orders", r); setHistory(r);
+  }, []);
+  useEffect(() => { void readHistory().catch(fail); }, [readHistory]);
+  const addOrders = async (files: File[]) => {
+    setBusy(true);
+    try {
+      const read = await Promise.all(files.map(async (f) => ({ at: f.lastModified, orders: await readOrdersCsv(f) })));
+      // The newest file last: its statuses are the ones that stay.
+      const all = new Map<string, MeeshoOrder>();
+      for (const r of read.sort((a, b) => a.at - b.at)) for (const o of r.orders) all.set(o.orderNo, o);
+      if (!all.size) throw new Error("There are no orders in these files");
+      const list = [...all.values()];
+      let added = 0, updated = 0;
+      for (let i = 0; i < list.length; i += 5000) { const r = await desk("saveOrders", { orders: list.slice(i, i + 5000) }); added += r.added; updated += r.updated; }
+      await readHistory();
+      toast.success(`${added} new orders added${updated ? `, ${updated} brought up to date` : ""}`);
+      setDays(0);
+    } catch (e) { fail(e); } finally { setBusy(false); }
+  };
   const [pictures, setPictures] = useState<Map<string, string>>(new Map());
   useEffect(() => {
     void loadCatalogue().then((c) => {
@@ -54,15 +80,29 @@ export function Insights({ index, shelf }: { index: ScanIndex; shelf: Shelf }) {
   }, []);
   // index.count and index.rev move when parcels arrive or change.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const d = useMemo(() => countUp(index.all(), days, shelf.byKey), [index, index.count, index.rev, days, shelf.byKey]);
+  const d = useMemo(() => {
+    const { parcels, done } = index.all();
+    const all = withOrders(parcels, history);
+    const first = Math.min(Date.now(), ...all.map((p) => Date.parse(p.sale?.on || "") || p.addedAt));
+    return countUp({ parcels: all, done }, days || Math.ceil((Date.now() - first) / 86400_000) + 1, shelf.byKey);
+  }, [index, index.count, index.rev, days, shelf.byKey, history]);
   const dayMax = Math.max(1, ...d.daily.map((x) => x.sold));
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Period">
         {([7, 30, 60] as const).map((n) => <Button key={n} variant={days === n ? "default" : "outline"} aria-pressed={days === n} className="h-11 md:h-9" onClick={() => setDays(n)}>{n} days</Button>)}
+        <Button variant={days === 0 ? "default" : "outline"} aria-pressed={days === 0} className="h-11 md:h-9" onClick={() => setDays(0)}>All</Button>
       </div>
-      {!d.sold && <p className="rounded-xl border-2 border-dashed p-5 text-sm">Sales show here once labels are uploaded in Labels and packing. Old label PDFs count too, on the day they were ordered. Returns already show below.</p>}
+      <details className="rounded-xl border-2 p-4" open={!!history && !history.orders.length}>
+        <summary className="cursor-pointer font-semibold">Meesho's orders files{history?.orders.length ? `: ${history.orders.length.toLocaleString("en-IN")} orders, last added ${when(history.at)}` : ""}</summary>
+        <div className="mt-3 space-y-2">
+          <DropZone accept=".csv" multiple busy={busy} onFiles={(f) => void addOrders(f)}><span className="font-semibold">Add orders files (.csv)</span></DropZone>
+          <p className="text-sm text-muted-foreground">Download them on Meesho under Orders. An order that is already here is only brought up to date, never counted twice, so add the latest file about once a week: it also says which parcels came back. Stock is not changed.</p>
+        </div>
+      </details>
+
+      {!d.sold && <p className="rounded-xl border-2 border-dashed p-5 text-sm">Sales show here once labels are uploaded in Labels and packing, or orders files are added above. Old label PDFs count too, on the day they were ordered. Returns already show below.</p>}
 
       {d.sold > 0 && (
         <>
@@ -70,7 +110,7 @@ export function Insights({ index, shelf }: { index: ScanIndex; shelf: Shelf }) {
             <Stat value={d.sold} label="pieces sold" sub={`${d.perDay.toFixed(1)} a day`} />
             <Stat value={rupees(d.amount)} label="sales" sub={d.orders ? `${rupees(d.amount / d.orders)} an order` : undefined} />
             <Stat value={d.sold >= 10 ? pct(d.back / d.sold) : d.back} label="came back so far" sub="recent orders can still return" />
-            <Stat value={pct(d.cod.orders / Math.max(1, d.orders))} label="are COD" sub={d.cod.orders >= 5 && d.prepaid.orders >= 5 ? `RTO: COD ${pct(d.cod.rto / d.cod.orders)}, prepaid ${pct(d.prepaid.rto / d.prepaid.orders)}` : undefined} />
+            <Stat value={pct(d.cod.orders / Math.max(1, d.cod.orders + d.prepaid.orders))} label="are COD" sub={!d.cod.orders && !d.prepaid.orders ? "known from labels only" : d.cod.orders >= 5 && d.prepaid.orders >= 5 ? `RTO: COD ${pct(d.cod.rto / d.cod.orders)}, prepaid ${pct(d.prepaid.rto / d.prepaid.orders)}` : undefined} />
           </div>
           <Card>
             <CardHeader><CardTitle>Orders by day</CardTitle></CardHeader>
@@ -98,6 +138,18 @@ export function Insights({ index, shelf }: { index: ScanIndex; shelf: Shelf }) {
               extra={(t) => { const s = shelf.byKey.get(t.key); return s ? <span className={!s.has ? "font-semibold text-red-700" : ""}>{s.has ? `${s.left} ${s.unit === "m" ? "m" : s.left === 1 ? "sheet" : "sheets"} left` : "finished"}</span> : null; }} />
           </CardContent></Card>
           <Card><CardHeader><CardTitle>Phones with most orders</CardTitle></CardHeader><CardContent><Ranked rows={d.phones} /></CardContent></Card>
+        </div>
+      )}
+
+      {d.sold > 0 && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <Card><CardHeader><CardTitle>Listings that sold more than once</CardTitle></CardHeader><CardContent>
+            {d.again.length ? <><p className="mb-2 text-sm text-muted-foreground">The same design on the same phone. Never let these show 0 on Meesho.</p><Ranked rows={d.again} /></> : <p className="text-sm text-muted-foreground">None in this period.</p>}
+          </CardContent></Card>
+          <Card><CardHeader><CardTitle>In stock, no Meesho order in this period: {d.unsold.length}</CardTitle></CardHeader><CardContent>
+            <p className="mb-2 text-sm text-muted-foreground">Don't buy more of these yet. Most stock first.</p>
+            <ul className="max-h-96 divide-y overflow-y-auto text-sm">{d.unsold.slice(0, 100).map((s) => <li key={s.key} className="flex justify-between gap-3 py-1.5"><span className="min-w-0"><b className="font-mono">{s.code}</b> {s.name}</span><span className="shrink-0 tabular-nums">{s.left} {s.unit === "m" ? "m" : s.left === 1 ? "sheet" : "sheets"}</span></li>)}</ul>
+          </CardContent></Card>
         </div>
       )}
 

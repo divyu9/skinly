@@ -10,7 +10,7 @@ export type LabelLine = { sku: string; qty: number; orderNo: string };
 export type Ret = { state: "delivered" | "transit" | ""; type: "customer" | "rto" | ""; reason: string; on: string };
 export type Label = { awb: string; lines: LabelLine[]; page: string; title?: string; ret?: Ret; sale?: Sale };
 /** What the invoice half of a label says about the sale: the day, the total and how it is paid. Nothing about the buyer. */
-export type Sale = { on: string; amount: number; pay: "cod" | "prepaid"; courier: string };
+export type Sale = { on: string; amount: number; pay: "cod" | "prepaid" | ""; courier: string };
 
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 type Bit = { x: number; y: number; h: number; s: string };
@@ -101,11 +101,24 @@ function csvRows(text: string): string[][] {
   return rows;
 }
 
+export type MeeshoOrder = { orderNo: string; sku: string; on: string; status: string; qty: number; amount: number };
+/** Meesho › Orders › download: every order with its status. The buyer's state is in it too, and is left behind. */
+export async function readOrdersCsv(file: File): Promise<MeeshoOrder[]> {
+  const rows = csvRows((await file.text()).replace(/^\uFEFF/, ""));
+  const h = rows.findIndex((r) => r.some((c) => /sub.?order/i.test(c)) && r.some((c) => /^sku$/i.test(c.trim())) && r.some((c) => /order date/i.test(c)));
+  if (h < 0) throw new Error(`${file.name} is not Meesho's orders file: it has no sub order number, SKU and order date columns.`);
+  const col = (re: RegExp) => rows[h].findIndex((c) => re.test(c.trim()));
+  const iNo = col(/sub.?order/i), iSku = col(/^sku$/i), iOn = col(/order date/i), iSt = col(/credit entry|status/i), iQ = col(/quantity|qty/i), iA = col(/discounted price/i);
+  return rows.slice(h + 1).filter((r) => r[iNo] && r[iSku]).map((r) => ({
+    orderNo: r[iNo].trim(), sku: squash(r[iSku]), on: (r[iOn] || "").trim().slice(0, 10), status: (r[iSt] || "").trim(), qty: Number(r[iQ]) || 1, amount: Number(r[iA]) || 0,
+  }));
+}
+
 /** Meesho › Returns report: finds the AWB, SKU, quantity and order columns by their headings. */
 export async function readReturnsCsv(file: File): Promise<Label[]> {
   const rows = csvRows((await file.text()).replace(/^﻿/, ""));
   const h = rows.findIndex((r) => r.some((c) => /awb/i.test(c)) && r.some((c) => /sku/i.test(c)));
-  if (h < 0) throw new Error("No AWB and SKU columns in this file. Download the Returns report as CSV from Meesho.");
+  if (h < 0) throw new Error(rows.some((r) => r.some((c) => /sub.?order/i.test(c))) ? "This is Meesho's orders file. Add it in Insights." : "No AWB and SKU columns in this file. Download the Returns report as CSV from Meesho.");
   const col = (...res: RegExp[]) => { for (const re of res) { const i = rows[h].findIndex((c) => re.test(c.trim())); if (i >= 0) return i; } return -1; };
   const iAwb = col(/return.*awb/i, /awb/i), iSku = col(/^sku/i, /sku/i), iQty = col(/qty|quantity/i), iOrder = col(/sub.?order/i, /order.*(no|num|id)/i);
   const iState = col(/^status$/i, /return.?status/i), iType = col(/return.?type/i, /^type$/i), iWhy = col(/return.?reason$/i, /reason/i);

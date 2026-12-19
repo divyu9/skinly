@@ -42,6 +42,7 @@ import { materialDemand, syncStockForDesign } from "./materials";
  *   meeshoScanners/{id}  a phone paired as the computer's scanner; used by the browsers only (firestore.rules)
  *   meeshoStock/{state, f0, f1…}  Meesho's inventory file (in parts: a document holds 1 MB) and what the
  *                      sheets uploaded since have changed, so every browser makes the same sheet
+ *   meeshoStock/orders  Meesho's orders files, for Insights
  *   settings/meesho    { clearanceOn, priceMatte, price3d, drawStock, keepEach (stock shown on each phone on Meesho) }
  *
  * All but the scanners is read and written here only; firestore.rules has no
@@ -705,6 +706,51 @@ async function saveStockSheet(data: any) {
   });
 }
 
+/**
+ * Every order since the start, from Meesho's own orders files (Insights).
+ * Labels only go back to the day they were first uploaded here, and say
+ * nothing of what happened next; these do. One gzipped document, by sub order
+ * number, so a newer file just brings the statuses up to date.
+ *   orders { "3590…_1": [sku, "2026-12-01", "DELIVERED", qty, amount] }, looks { sku: Look }
+ */
+const ordersRef = () => stockCol().doc("orders");
+type Order = [sku: string, on: string, status: string, qty: number, amount: number];
+async function saveOrders(data: any) {
+  const add = new Map<string, Order>();
+  for (const r of (Array.isArray(data?.orders) ? data.orders : []).slice(0, 10_000)) {
+    const no = cleanOrder(r?.orderNo), sku = cleanSku(r?.sku), on = String(r?.on || "");
+    if (no.length < 8 || !sku || !/^20\d{2}-\d{2}-\d{2}$/.test(on)) continue;
+    add.set(no, [sku, on, String(r?.status || "").toUpperCase().replace(/[^A-Z_]/g, "").slice(0, 30), Math.max(1, Math.min(50, Math.floor(Number(r?.qty) || 1))), Math.max(0, Math.min(1e6, Number(r?.amount) || 0))]);
+  }
+  if (!add.size) throw new HttpsError("invalid-argument", "No orders were found in that file");
+  const added = await db().runTransaction(async (tx) => {
+    const cur = unpack(((await tx.get(ordersRef())).data() as any)?.orders) || {};
+    let n = 0;
+    for (const [no, o] of add) { if (!cur[no]) n++; cur[no] = o; }
+    const orders = pack(cur);
+    if (orders.length > 900_000) throw new HttpsError("resource-exhausted", "There are too many orders to keep in one place now. Tell the developer.");
+    tx.set(ordersRef(), { orders, count: Object.keys(cur).length, updatedAt: Date.now() }, { merge: true });
+    return n;
+  });
+  return { added, updated: add.size - added };
+}
+
+/** The orders, and what their SKUs are. Some SKUs are left for the next call (`more`) when there are many new ones. */
+async function readOrders() {
+  const d = (await ordersRef().get()).data() as any;
+  const orders: Record<string, Order> = unpack(d?.orders) || {}, looks: Record<string, any> = unpack(d?.looks) || {};
+  const fresh = [...new Set(Object.values(orders).map((o) => o[0]))].filter((sku) => !looks[sku]);
+  const now = fresh.slice(0, 150);
+  for (let i = 0; i < now.length; i += 12) {
+    await Promise.all(now.slice(i, i + 12).map(async (sku) => {
+      const l = await lookAt(sku).catch(() => null);
+      if (l) looks[sku] = { ...l, candidates: [] };
+    }));
+  }
+  if (now.length) await ordersRef().set({ looks: pack(looks) }, { merge: true });
+  return { orders: Object.entries(orders), looks, at: Number(d?.updatedAt) || 0, more: fresh.length > now.length };
+}
+
 /** Take a piece out (lost, damaged, sold elsewhere), from Clearance too. */
 async function removePiece(data: any) {
   const ref = db().collection("meeshoPieces").doc(String(data?.id || "-"));
@@ -766,6 +812,8 @@ export const meeshoDesk = functionsV1.runWith({ memory: "1GB", timeoutSeconds: 1
     case "stockState": return stockState(data);
     case "saveStockFile": return saveStockFile(data, uid);
     case "saveStockSheet": return saveStockSheet(data);
+    case "saveOrders": return saveOrders(data);
+    case "orders": return readOrders();
     case "removePiece": return removePiece(data);
     case "zeroWebsite": return zeroWebsite(data);
     case "saveSettings": {
