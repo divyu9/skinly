@@ -396,20 +396,30 @@ export function bringUpToDate(sheet: Sheet, fileAt: number, known: Known, sales:
   };
 }
 
-/** The same file, with only column K changed: the plan's numbers in, anything typed there before out. */
+/**
+ * Meesho's own file with only the listings that change, their new count in
+ * column K. Meesho takes a file with fewer rows and leaves the rest alone
+ * (tried with 10 rows, 19 Dec 2026); all 23,867 took it 15 to 20 minutes.
+ */
 export async function writeStockSheet(sheet: Sheet, plan: Plan): Promise<Blob> {
   const { zipSync, strToU8 } = await import("fflate");
-  const xml = sheet.xml.replace(ROW, (rowXml) => {
-    const r = Number(/\br="(\d+)"/.exec(rowXml)?.[1]);
-    if (!(r >= 3)) return rowXml;
-    const change = plan.changes.get(r);
+  // A sheet that only settles pieces changes no number: one row as it was, so the file isn't empty.
+  const only = plan.changes.size ? null : sheet.rows[0]?.r;
+  let last = 2;
+  const xml = sheet.xml.replace(ROW, (whole) => {
+    const was = Number(/\br="(\d+)"/.exec(whole)?.[1]);
+    if (!(was >= 3)) return whole;
+    const change = plan.changes.get(was);
+    if (!change && was !== only) return "";
+    const r = ++last;
+    const rowXml = whole.replace(/\br="([A-Z]*)\d+"/g, (_, col) => `r="${col}${r}"`);
     const kCell = new RegExp(`<c\\b([^>]*?\\br="K${r}"[^>]*?)(?:/>|>[\\s\\S]*?</c>)`);
     const old = kCell.exec(rowXml);
     const style = old ? (/\bs="\d+"/.exec(old[1])?.[0] || "") : "";
     const cell = change ? `<c r="K${r}"${style ? ` ${style}` : ""}><v>${change.to}</v></c>` : style ? `<c r="K${r}" ${style}/>` : "";
     if (old) return rowXml.replace(kCell, () => cell);
     return change ? rowXml.replace(/<\/row>$/, () => `${cell}</row>`) : rowXml;
-  });
+  }).replace(/(<(?:dimension|autoFilter) ref="[A-Z]+\d+:[A-Z]+)\d+"/g, (_, from) => `${from}${last}"`);
   const out = zipSync({ ...sheet.files, [sheet.path]: strToU8(xml) }, { level: 6 });
   return new Blob([out as BlobPart], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
 }

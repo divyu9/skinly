@@ -108,7 +108,12 @@ export function useStockFile(desk: Desk, link: (l: Links) => Promise<void>) {
     let s = saved || null;
     if (f) {
       s = { name: f.name, blob: f, at: Math.min(Date.now(), f.lastModified || Date.now()), known: {} };
-      await parse(s); // refused here if it isn't Meesho's
+      const had = cur.current ? (await parse(cur.current).catch(() => null))?.rows.length || 0 : 0;
+      const got = (await parse(s)).rows.length; // refused here if it isn't Meesho's
+      // The sheets made here hold only the changed listings: as the inventory file, every other listing would be lost.
+      if (/^Meesho-(Stock|TEST)/i.test(f.name) || got < had / 2) {
+        throw new Error(`This file has only ${got.toLocaleString("en-IN")} listings. It is a stock sheet, not Meesho's full inventory file. Download the full file on Meesho (Inventory, Bulk Stock Update).`);
+      }
     }
     if (!s) throw new Error("Choose Meesho's inventory file first");
     const times = [s.at, ...Object.values(s.known).map((k) => k.at)];
