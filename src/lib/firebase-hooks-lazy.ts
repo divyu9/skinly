@@ -1662,7 +1662,7 @@ const h65 = async (c: QueryCtx) => {
               if (!c.phone && phone) c.phone = phone;
               if (!c.userId && o.userId && !String(o.userId).startsWith('guest')) c.userId = o.userId;
               // Money counts only where money actually arrived.
-              if (normalizePaymentStatus(o.paymentStatus) === 'success' || o.status === 'delivered') {
+              if (normalizePaymentStatus(o.paymentStatus) === 'success' || (o.status === 'delivered' && o.paymentStatus !== 'refunded')) {
                 c.spent += Number(o.total) || 0;
               }
               if (o.status === 'delivered') c.delivered += 1;

@@ -328,7 +328,7 @@ export async function detectAbandonedCarts(idleMs = 60 * 60_000): Promise<{ foun
   const paidAt = new Map<string, number>();
   for (const d of orders.docs) {
     const o = d.data() as any;
-    const settled = o.paymentStatus === "success" || (o.paymentMethod === "cod" && !o.isDeleted);
+    const settled = o.paymentStatus === "success" || o.paymentStatus === "refunded" || (o.paymentMethod === "cod" && !o.isDeleted);
     if (!settled) continue;
     for (const k of [contactKey(o.email || o.customerEmail || o.guestEmail), contactKey(null, o.phone || o.shippingAddress?.phone)]) {
       if (k) paidAt.set(k, Math.max(paidAt.get(k) || 0, Number(o.createdAt) || 0));
@@ -345,7 +345,7 @@ export async function detectAbandonedCarts(idleMs = 60 * 60_000): Promise<{ foun
     const at = Number(o.createdAt) || 0;
     if (at < since || at > now - IDLE_MS || o.isDeleted) continue;
     if (o.paymentMethod === "cod") continue;
-    if (o.paymentStatus === "success") continue;
+    if (o.paymentStatus === "success" || o.paymentStatus === "refunded") continue;
     const email = o.email || o.customerEmail || o.guestEmail;
     const phone = o.phone || o.shippingAddress?.phone;
     const key = contactKey(email, phone);
@@ -651,7 +651,7 @@ export const restoreAbandonedCart = onCall(async (data: any) => {
   // payment is the one step left, so that is where the button goes.
   if (cart.source === "checkout" && cart.orderId) {
     const o = (await db.collection("orders").doc(String(cart.orderId)).get()).data() as any;
-    if (o && o.paymentStatus !== "success" && !o.isDeleted && o.status !== "cancelled") {
+    if (o && o.paymentStatus !== "success" && o.paymentStatus !== "refunded" && !o.isDeleted && o.status !== "cancelled") {
       const { payLinkUrl } = await import("./payLink");
       return { found: true, payLink: payLinkUrl(String(cart.orderId), "whatsapp_cart") };
     }

@@ -243,7 +243,7 @@ function OrderDetailPageInner() {
   // Failed at PhonePe, or left there (the tab closed before it answered):
   // either way the order is waiting for its money and can be paid.
   // A direct-UPI clearance order is paid by UPI below, never through PhonePe.
-  const canPay = order.paymentStatus !== "success" && order.paymentMethod !== "cod" && order.paymentMethod !== "upi_direct" && !order.isDeleted &&
+  const canPay = order.paymentStatus !== "success" && order.paymentStatus !== "refunded" && order.paymentMethod !== "cod" && order.paymentMethod !== "upi_direct" && !order.isDeleted &&
     (order.paymentStatus === "failed" || order.status === "pending_payment");
 
   return (
@@ -264,7 +264,7 @@ function OrderDetailPageInner() {
       </header>
 
       <div className="container mx-auto px-4 py-8 max-w-5xl">
-        {(order as any).paymentMethod === "upi_direct" && (order as any).upiPay && order.paymentStatus !== "success"
+        {(order as any).paymentMethod === "upi_direct" && (order as any).upiPay && order.paymentStatus !== "success" && order.paymentStatus !== "refunded"
           && order.status !== "cancelled" && !order.isDeleted && (
           <div className="mb-6">
             <UpiPayBox orderId={String(order._id)} upiPay={(order as any).upiPay} utr={(order as any).upiUtr} submittedAt={(order as any).upiSubmittedAt} />
@@ -585,10 +585,10 @@ function OrderDetailPageInner() {
                       </>
                     ) : (
                       <>
-                        <Badge variant="secondary" className={order.paymentStatus === "success"
+                        <Badge variant="secondary" className={order.paymentStatus === "success" || order.paymentStatus === "refunded"
                           ? "bg-emerald-500/10 text-emerald-700 border-emerald-500/20"
                           : "bg-amber-500/10 text-amber-700 border-amber-500/20"}>
-                          {order.paymentStatus === "success" ? "Paid" : "Payment pending"}
+                          {order.paymentStatus === "success" ? "Paid" : order.paymentStatus === "refunded" ? "Refunded" : "Payment pending"}
                         </Badge>
                         <span className="text-sm">
                           Online{/phonepe/i.test(String(order.paymentMethod || "")) ? " (PhonePe)" : ""}

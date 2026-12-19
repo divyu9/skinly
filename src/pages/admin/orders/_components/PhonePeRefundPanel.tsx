@@ -34,21 +34,23 @@ export function PhonePeRefundPanel({ order }: { order: any }) {
   // The answer just received, shown until the order itself catches up.
   const [latest, setLatest] = useState<Record<string, string>>({});
 
-  const paidOnline = order?.paymentStatus === "success" && order?.paymentTransactionId
+  const isRefunded = order?.paymentStatus === "refunded";
+  const paidOnline = (order?.paymentStatus === "success" || isRefunded) && order?.paymentTransactionId
     && String(order?.paymentMethod || "").toLowerCase() !== "cod";
   if (!paidOnline) return null;
 
   const paid = Number(order.paymentAmountPaise) || Math.round(Number(order.amountPayable ?? order.total) * 100);
   const reserved = Number(order.phonepeRefundReservedPaise) || 0;
   const refunded = Number(order.phonepeRefundedPaise) || 0;
-  const left = Math.max(0, paid - reserved);
+  const left = isRefunded ? 0 : Math.max(0, paid - reserved);
+  const notSent = ["pending_payment", "payment_verification", "processing", "ready_to_ship"].includes(String(order.status));
   const refunds: any[] = Array.isArray(order.phonepeRefunds) ? [...order.phonepeRefunds].reverse() : [];
 
   const refund = async () => {
     const n = Number(amount || left / 100);
     if (!(n >= 1)) { toast.error("Amount daalo (kam se kam ₹1)"); return; }
     if (n * 100 > left) { toast.error(`Sirf ${rs(left)} refund ho sakta hai`); return; }
-    if (!window.confirm(`₹${n} PhonePe se customer ke original payment method pe refund karna hai?\n\nYe wapas nahi hoga.`)) return;
+    if (!window.confirm(`₹${n} PhonePe se customer ke original payment method pe refund karna hai?\n\n${Math.round(n * 100) >= left && notSent ? "Poora refund hai, isliye order cancel ho jayega, stock wapas aayega, aur customer ko email/WhatsApp jayega." : "Order ka status nahi badlega, aur customer ko message nahi jayega."}\n\nYe wapas nahi hoga.`)) return;
     setBusy(true);
     try {
       const r = await call("adminPhonePeRefund", { orderId: String(order._id), amount: n, reason });
@@ -56,6 +58,8 @@ export function PhonePeRefundPanel({ order }: { order: any }) {
       if (r.state === "COMPLETED") toast.success(r.message || "Refund ho gaya");
       else if (r.state === "FAILED") toast.error(`Refund nahi hua — ${r.message}`, { duration: 15000 });
       else toast.info(r.message || "PhonePe ne refund le liya, bank confirm kar raha hai", { duration: 10000 });
+      if (r.cancelled) toast.success(`Order cancel ho gaya, stock wapas aa gaya${r.told ? ", customer ko bata diya" : ". Customer ko message nahi gaya"}`, { duration: 10000 });
+      if (r.courierBooked) toast.warning("Is order ka courier book hai. Use courier ke panel se bhi cancel karo.", { duration: 20000 });
       setAmount(""); setReason("");
     } catch (e: any) {
       toast.error(e?.message || "Refund nahi ho paaya", { duration: 15000 });
@@ -126,7 +130,7 @@ export function PhonePeRefundPanel({ order }: { order: any }) {
               <RotateCcwIcon className="size-4 mr-2" />
               {busy ? "Refunding…" : `Refund ${amount ? `₹${amount}` : rs(left)} via PhonePe`}
             </Button>
-            <p className="text-xs text-muted-foreground">Paisa customer ke UPI / card / bank mein wapas jaata hai (wallet mein nahi). Bank mein aane mein 3–7 din lag sakte hain.</p>
+            <p className="text-xs text-muted-foreground">{notSent ? "Poora refund karne par order apne aap cancel ho jata hai. " : ""}Paisa customer ke UPI / card / bank mein wapas jaata hai (wallet mein nahi). Bank mein aane mein 3–7 din lag sakte hain.</p>
           </div>
         ) : (
           <p className="text-xs text-muted-foreground">Poora payment refund ho chuka hai (ya processing mein hai).</p>

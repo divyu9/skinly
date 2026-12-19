@@ -115,7 +115,7 @@ export function CustomerInfoCard({
     <>
       <Card>
         <CardHeader>
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <CardTitle>Customer & Shipping Details</CardTitle>
             {shippingAddress.phone && (
               <a
@@ -124,7 +124,7 @@ export function CustomerInfoCard({
                 target="_blank"
                 rel="noopener noreferrer"
                 title="WhatsApp this customer (greeting prefilled)"
-                className="inline-flex items-center gap-2 rounded-lg bg-green-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-green-700"
+                className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg bg-green-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-green-700"
               >
                 <MessageCircleIcon className="size-4" />
                 WhatsApp customer
@@ -133,7 +133,7 @@ export function CustomerInfoCard({
           </div>
         </CardHeader>
         <CardContent>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-1">
             {/* Customer Info */}
             <div className="space-y-3">
               <div className="flex items-center justify-between mb-3">
@@ -152,20 +152,7 @@ export function CustomerInfoCard({
                 <div className="flex items-center gap-1.5">
                   <p className="font-medium tabular-nums">{shippingAddress.phone || "—"}</p>
                   {shippingAddress.phone && (
-                    <>
-                      <Copy value={shippingAddress.phone} what="Phone" />
-                      <a
-                        href={waUrl(digits(shippingAddress.phone), greeting(shippingAddress.fullName, orderNumber))}
-                        onClick={(ev) => openWhatsApp(ev, digits(shippingAddress.phone), greeting(shippingAddress.fullName, orderNumber))}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        title="WhatsApp this customer (greeting prefilled)"
-                        className="ml-1 inline-flex items-center gap-1 rounded-full bg-green-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-green-700"
-                      >
-                        <MessageCircleIcon className="size-3.5" />
-                        WhatsApp
-                      </a>
-                    </>
+                    <Copy value={shippingAddress.phone} what="Phone" />
                   )}
                 </div>
               </div>

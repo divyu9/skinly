@@ -57,7 +57,8 @@ export function normalizeOrderStatus(
   opts?: { paymentMethod?: any; prepaidAmount?: any }
 ): OrderStatus {
   const v = String(raw || "").trim().toLowerCase();
-  const paid = String(paymentStatus || "").trim().toLowerCase() === "success";
+  // Refunded was paid once: it is not waiting for money.
+  const paid = ["success", "refunded"].includes(String(paymentStatus || "").trim().toLowerCase());
 
   /*
    * A COD order is not waiting for money.
@@ -355,7 +356,9 @@ export async function notifyOrderStatus(
       order_link: orderLinkFor(orderId),
       cod_line: cod && due > 0 ? `Please keep ₹${Math.round(due)} ready — it's Cash on Delivery.` : "It's prepaid, so there's nothing to pay.",
       review_link: status === "delivered" ? reviewLinkUrl(orderId, "whatsapp") : "",
-      refund_line: order.paymentStatus === "success" && !cod
+      refund_line: order.paymentStatus === "refunded"
+        ? "Your payment has been refunded to the original payment method. Banks can take 3 to 7 days to show it."
+        : order.paymentStatus === "success" && !cod
         ? "Your payment will be refunded to the original payment method."
         : "No payment was taken for this order.",
       ...(headerImage ? { header_image: headerImage } : {}),

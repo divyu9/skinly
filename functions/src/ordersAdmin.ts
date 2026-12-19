@@ -68,7 +68,7 @@ export const retryPayment = onCall(async (data: any, context: any) => {
     if (!email || !allow.includes(email)) throw new HttpsError("permission-denied", "Not your order");
   }
 
-  if (order.paymentStatus === "success") {
+  if (order.paymentStatus === "success" || order.paymentStatus === "refunded") {
     throw new HttpsError("failed-precondition", "This order is already paid");
   }
   if (["cancelled", "delivered", "rto"].includes(String(order.status))) {

@@ -14,7 +14,7 @@ import { Button } from "@/components/ui/button.tsx";
 export function UpiPaymentPanel({ order }: { order: any }) {
   const [busy, setBusy] = useState(false);
   if (order?.paymentMethod !== "upi_direct") return null;
-  const paid = order.paymentStatus === "success";
+  const paid = order.paymentStatus === "success" || order.paymentStatus === "refunded";
   const cancelled = order.status === "cancelled";
   const amount = Number(order.upiPay?.amount ?? order.amountPayable ?? order.total) || 0;
 

@@ -238,15 +238,17 @@ export async function reserveMaterialForOrder(
   // Once per order: the trigger and any re-run must not take it twice. The
   // claim is a transaction because a payment confirmation writes the order
   // several times in quick succession, and each write wakes the trigger.
+  // The lines are read in the same transaction: a trigger that wakes late
+  // carries the order as it was, and after Edit items that is the old design.
   const claimed = await db.runTransaction(async (tx) => {
     const o = (await tx.get(orderRef)).data() as any;
-    if (!o || o.materialConsumed || o.materialClaimedAt) return false;
+    if (!o || o.materialConsumed || o.materialClaimedAt) return null;
     tx.update(orderRef, { materialClaimedAt: Date.now() });
-    return true;
+    return { items: Array.isArray(o.items) ? o.items : items };
   });
   if (!claimed) return;
 
-  const { wanted, unresolved } = await materialDemand(db, items);
+  const { wanted, unresolved } = await materialDemand(db, claimed.items);
 
   if (!wanted.size) {
     if (unresolved.length) console.warn("reserveMaterial: nothing drawn down", { unresolved });

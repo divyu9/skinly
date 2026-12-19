@@ -165,9 +165,14 @@ function OrderDetailPageInner() {
 
   const handlePaymentStatusChange = async (paymentStatus: PaymentStatus) => {
     if (!orderId || !order) return;
+    // Marks a refund already made elsewhere; the PhonePe panel sends money and sets this itself.
+    const refunded = paymentStatus === "refunded" && order.paymentStatus !== "refunded";
+    const cancels = refunded && ["pending_payment", "payment_verification", "processing", "ready_to_ship"].includes(order.status);
+    if (refunded && !confirm(`Sirf "Refunded" mark hoga, paisa nahi bhejega. Paisa bhejne ke liye neeche "Refund via PhonePe" use karo.${cancels ? "\n\nOrder cancel bhi ho jayega, stock wapas aayega, aur customer ko cancel ka message jayega." : ""}`)) return;
     try {
       const oldPaymentStatus = order.paymentStatus;
       await updatePaymentStatus({ orderId: orderId as Id<"orders">, paymentStatus });
+      if (cancels) await updateOrderStatus({ orderId: orderId as Id<"orders">, status: "cancelled", reason: "Marked as refunded", notify: true } as any);
       toast.success("Payment status updated");
       if (paymentStatus === "failed") {
         setSelectedEmailType("payment_failed");

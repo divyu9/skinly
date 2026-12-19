@@ -55,6 +55,23 @@ export const replaceOrderItems = onCall(async (data: any, context: any) => {
     throw new HttpsError("failed-precondition", "This order is already shipped — use Reship instead of editing it");
   }
 
+  // Confirmed seconds ago and its material is still coming off: what to give
+  // back is not known yet, so both designs would end up taken.
+  if (order.materialClaimedAt && !order.materialConsumed && Date.now() - Number(order.materialClaimedAt) < 2 * 60_000) {
+    throw new HttpsError("failed-precondition", "This order's stock is still being counted. Try again in two minutes.");
+  }
+
+  // A clearance piece is one particular returned skin: its line keeps its tag
+  // (without it the same design would be taken from fresh stock too), and it
+  // cannot be swapped here, where nothing would put the piece back on sale.
+  const pieces = (Array.isArray(order.items) ? order.items : []).filter((i: any) => i?.clearanceItemId);
+  for (const p of pieces) {
+    const at = raw.findIndex((i, n) => i?.clearanceItemId === p.clearanceItemId
+      && items[n].productId === String(p.productId || "") && items[n].variant === String(p.variant || "") && items[n].quantity === 1);
+    if (at < 0) throw new HttpsError("failed-precondition", "A clearance piece can't be changed here. Cancel the order to put it back on sale.");
+    (items[at] as any).clearanceItemId = p.clearanceItemId;
+  }
+
   // The SKU each line will be cut and shipped under, from the variant itself.
   for (const it of items) {
     const v = await db.collection("variants").where("productId", "==", it.productId).where("title", "==", it.variant).limit(1).get();

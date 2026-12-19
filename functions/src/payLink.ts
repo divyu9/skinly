@@ -98,7 +98,7 @@ export async function sendPaymentNudges(db: admin.firestore.Firestore, now = Dat
   for (const d of snap.docs) {
     const o = d.data() as any;
     if (o.isDeleted) continue;
-    if (o.paymentStatus !== "success" && o.paymentMethod !== "cod") continue;
+    if (o.paymentStatus !== "success" && o.paymentStatus !== "refunded" && o.paymentMethod !== "cod") continue;
     for (const k of [phone10(o.phone || o.shippingAddress?.phone), email(o.email)]) {
       if (k) paidAt.set(k, Math.max(paidAt.get(k) || 0, Number(o.createdAt) || 0));
     }
@@ -110,7 +110,7 @@ export async function sendPaymentNudges(db: admin.firestore.Firestore, now = Dat
     const created = Number(o.createdAt) || 0;
     const quietSince = Math.max(created, Number(o.updatedAt) || 0);
     if (o.isDeleted || o.payNudgeAt || o.paymentMethod === "cod" || o.paymentMethod === "upi_direct") continue;
-    if (o.paymentStatus === "success") continue;
+    if (o.paymentStatus === "success" || o.paymentStatus === "refunded") continue;
     if (normalizeOrderStatus(o.status, o.paymentStatus, o) !== "pending_payment") continue;
     if (!(Number(o.amountPayable ?? o.total) > 0)) continue;
     if (created < now - MAX_AGE_MS || quietSince > now - WAIT_MS) continue;
@@ -198,6 +198,6 @@ export const adminPayLink = functionsV1.https.onCall(async (data: any, context: 
   const orderId = String(data?.orderId || "");
   if (!orderId) return { payLink: "" };
   const o = (await admin.firestore().collection("orders").doc(orderId).get()).data() as any;
-  if (!o || o.paymentStatus === "success" || o.isDeleted || o.status === "cancelled") return { payLink: "" };
+  if (!o || o.paymentStatus === "success" || o.paymentStatus === "refunded" || o.isDeleted || o.status === "cancelled") return { payLink: "" };
   return { payLink: payLinkUrl(orderId, "admin_whatsapp") };
 });

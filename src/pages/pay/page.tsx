@@ -49,7 +49,7 @@ export default function PayPage() {
 
   const amount = order ? Math.round(Number(order.amountPayable ?? order.total) || 0) : 0;
   const items: any[] = Array.isArray(order?.items) ? order.items : [];
-  const isPaid = paid || order?.paymentStatus === "success";
+  const isPaid = paid || order?.paymentStatus === "success" || order?.paymentStatus === "refunded";
   const closed = !!order && !isPaid && (order.isDeleted || String(order.status || "") === "cancelled");
 
   return (

@@ -5,7 +5,7 @@ import { ADMIN_STATUS_LABELS, STATUS_BADGE } from "@/lib/order-label.ts";
 export type { OrderStatus } from "@/lib/normalize-order.ts";
 import type { OrderStatus } from "@/lib/normalize-order.ts";
 
-export type PaymentStatus = "pending" | "success" | "failed";
+export type PaymentStatus = "pending" | "success" | "failed" | "refunded";
 
 interface OrderHeaderProps {
   orderNumber: string;
@@ -24,6 +24,7 @@ const PAYMENT_COLORS: Record<string, string> = {
   success: "bg-green-500/10 text-green-600 border-green-500/20",
   pending: "bg-yellow-500/10 text-yellow-600 border-yellow-500/20",
   failed: "bg-red-500/10 text-red-600 border-red-500/20",
+  refunded: "bg-blue-500/10 text-blue-700 border-blue-500/20",
 };
 
 function formatDate(timestamp: number) {
@@ -92,6 +93,7 @@ export function OrderHeader({
             <SelectItem value="pending">Payment Pending</SelectItem>
             <SelectItem value="success">Paid</SelectItem>
             <SelectItem value="failed">Payment Failed</SelectItem>
+            <SelectItem value="refunded">Refunded</SelectItem>
           </SelectContent>
         </Select>
       </div>

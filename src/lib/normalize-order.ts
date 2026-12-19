@@ -33,6 +33,7 @@ export function normalizePaymentStatus(value: any): string {
   if (v === "success") return "success";
   if (v === "pending") return "pending";
   if (v === "failed") return "failed";
+  if (v === "refunded") return "refunded";
   if (v === "pending_payment") return "pending";
   return value;
 }
@@ -77,7 +78,7 @@ export function normalizeOrderStatus(
   opts?: { paymentMethod?: any; prepaidAmount?: any }
 ): string {
   const v = String(value || "").toLowerCase();
-  const paid = paymentStatus === "success";
+  const paid = paymentStatus === "success" || paymentStatus === "refunded";
   // A COD order is not waiting for money — see the note in
   // functions/src/orderStatus.ts. Partial COD, where a slice is due up front,
   // is the exception.

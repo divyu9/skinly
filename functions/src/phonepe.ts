@@ -70,6 +70,10 @@ const applyPaymentResult = async (
   const doc = snap.docs[0];
   const order = doc.data() as any;
 
+  // Refunded is the end of it: a late callback, or the customer reopening the
+  // payment page, must not turn the order back to paid.
+  if (order.paymentStatus === "refunded") return { paymentStatus: "success", orderId: doc.id, changed: false };
+
   // Never walk a settled order backwards: a late callback for a transaction
   // that already succeeded must not reopen it.
   if (order.paymentStatus === "success" && paymentStatus !== "success") {
@@ -225,7 +229,7 @@ export const initiatePayment = functions.runWith({ memory: "256MB", timeoutSecon
   if (!Number.isFinite(payable) || payable <= 0) {
     throw new HttpsError("failed-precondition", "Order has no payable amount");
   }
-  if (order.paymentStatus === "success") {
+  if (order.paymentStatus === "success" || order.paymentStatus === "refunded") {
     throw new HttpsError("failed-precondition", "Order is already paid");
   }
 

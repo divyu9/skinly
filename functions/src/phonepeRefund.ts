@@ -89,12 +89,57 @@ async function moveRefund(
         update.phonepeRefundReservedPaise = Math.max(0, (Number(o.phonepeRefundReservedPaise) || 0) - amountPaise);
       }
       if (next === "COMPLETED") {
-        update.phonepeRefundedPaise = (Number(o.phonepeRefundedPaise) || 0) + amountPaise;
+        const back = (Number(o.phonepeRefundedPaise) || 0) + amountPaise;
+        update.phonepeRefundedPaise = back;
+        // All of it is back with the customer: the order is no longer "Paid".
+        if (o.paymentStatus === "success" && back >= paidPaise(o)) {
+          update.paymentStatus = "refunded";
+          update.paymentRefundedAt = now;
+        }
       }
       tx.update(orderRef, update);
     }
     return { state: next, amountPaise, orderId: String(r.orderId) };
   });
+}
+
+const paidPaise = (o: any) => Number(o?.paymentAmountPaise) || Math.round(Number(o?.amountPayable ?? o?.total) * 100);
+
+/** Not handed to a courier yet, so a full refund means it is not going out. */
+const NOT_SENT = new Set(["pending_payment", "payment_verification", "processing", "ready_to_ship"]);
+
+/**
+ * What a refund does to its order. The whole payment refunded (or on its way
+ * back) on an order that has not been sent = the order is cancelled: it leaves
+ * the packing list, its material goes back to stock, and the customer is told
+ * by email and WhatsApp. Cancelled by hand before the refund: the customer is
+ * told now, unless the cancel mail already went. A part refund, and a refund
+ * on a parcel already sent, leave the status alone. Never throws: the money
+ * has moved whatever happens here.
+ */
+async function settleOrder(orderId: string, refundId: string): Promise<{ cancelled: boolean; told: boolean; courierBooked: boolean }> {
+  const out = { cancelled: false, told: false, courierBooked: false };
+  try {
+    const db = admin.firestore();
+    const ref = db.collection("orders").doc(orderId);
+    const o = (await ref.get()).data() as any;
+    if (!o || o.isReplacement || (Number(o.phonepeRefundReservedPaise) || 0) < paidPaise(o)) return out;
+    const { normalizeOrderStatus, notifyOrderStatus, setOrderStatus } = await import("./orderStatus");
+    const status = normalizeOrderStatus(o.status, o.paymentStatus, o);
+    if (NOT_SENT.has(status)) {
+      const r = await setOrderStatus(db, orderId, "cancelled", { source: "refund", reason: `Refunded in full (${refundId})`, notify: false });
+      out.cancelled = r.changed;
+      out.courierBooked = r.changed && !!o.awbNumber;
+      if (!r.changed && r.from !== "cancelled") return out;
+    } else if (status !== "cancelled") return out;
+    const mails = await db.collection("emailMessages").where("relatedOrderId", "==", orderId).get();
+    if (mails.docs.some((d) => d.get("usecaseKey") === "order_cancelled" && d.get("status") === "sent")) return { ...out, told: true };
+    const sent = await notifyOrderStatus(db, orderId, "cancelled");
+    out.told = sent.email || sent.whatsapp;
+  } catch (e: any) {
+    console.error("refund: order not settled", { orderId, refundId, error: e?.message || e });
+  }
+  return out;
 }
 
 /**
@@ -113,6 +158,7 @@ export async function applyRefundResult(
     code: d?.responseCode || code, providerRefId: d?.transactionId, via,
   });
   console.log("PhonePe refund result", { refundId: id, state, code, now: moved?.state });
+  if (moved?.state === "COMPLETED") await settleOrder(moved.orderId, id);
   return true;
 }
 
@@ -163,10 +209,11 @@ export const adminPhonePeRefund = functionsV1.runWith({ timeoutSeconds: 60 }).ht
     const snap = await tx.get(orderRef);
     if (!snap.exists) throw new HttpsError("not-found", "Order not found");
     const o = snap.data() as any;
+    if (o.paymentStatus === "refunded") throw new HttpsError("failed-precondition", "This order is already marked as refunded");
     if (o.paymentStatus !== "success" || !o.paymentTransactionId || String(o.paymentMethod || "").toLowerCase() === "cod") {
       throw new HttpsError("failed-precondition", "This order has no successful PhonePe payment to refund");
     }
-    const paid = Number(o.paymentAmountPaise) || Math.round(Number(o.amountPayable ?? o.total) * 100);
+    const paid = paidPaise(o);
     const reserved = Number(o.phonepeRefundReservedPaise) || 0;
     const left = paid - reserved;
     if (amountPaise > left) {
@@ -240,9 +287,11 @@ export const adminPhonePeRefund = functionsV1.runWith({ timeoutSeconds: 60 }).ht
     via: "request",
   });
   const state = moved?.state || "PENDING";
+  const order = state === "FAILED" ? null : await settleOrder(orderId, made.refundId);
   return {
     refundId: made.refundId,
     state,
+    ...(order || {}),
     message: state === "COMPLETED"
       ? `${inr(amountPaise)} refunded by PhonePe`
       : `PhonePe accepted the refund of ${inr(amountPaise)} — waiting for the bank to confirm`,
@@ -259,5 +308,6 @@ export const adminPhonePeRefundStatus = functionsV1.https.onCall(async (data: an
   const r = snap.data() as any;
   if (TERMINAL.has(r.state)) return { refundId, state: r.state, message: r.message || "" };
   const moved = await checkRefund(refundId, Number(r.createdAt) || Date.now());
+  if (moved?.state === "COMPLETED") await settleOrder(moved.orderId, refundId);
   return { refundId, state: moved?.state || r.state, message: "" };
 });
