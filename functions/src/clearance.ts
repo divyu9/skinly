@@ -46,6 +46,9 @@ export const addRtoToClearance = onCall(async (data: any, context: any) => {
   const ref = db.collection("orders").doc(orderId);
   const order = (await ref.get()).data() as any;
   if (!order) throw new HttpsError("not-found", "No such order");
+  if (order.status !== "cancelled" && order.materialReleasedAt) {
+    throw new HttpsError("failed-precondition", "This order's pieces already went back to stock with the refund");
+  }
   if (!["rto", "undelivered", "cancelled"].includes(String(order.status))) {
     throw new HttpsError("failed-precondition", "Only a returned (RTO) order's pieces can go on clearance");
   }

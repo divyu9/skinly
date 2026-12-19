@@ -113,12 +113,14 @@ const NOT_SENT = new Set(["pending_payment", "payment_verification", "processing
  * back) on an order that has not been sent = the order is cancelled: it leaves
  * the packing list, its material goes back to stock, and the customer is told
  * by email and WhatsApp. Cancelled by hand before the refund: the customer is
- * told now, unless the cancel mail already went. A part refund, and a refund
- * on a parcel already sent, leave the status alone. Never throws: the money
- * has moved whatever happens here.
+ * told now, unless the cancel mail already went. A part refund leaves the
+ * order alone. A parcel already sent keeps its status, and its material goes
+ * back to stock only if the admin said so when refunding (refund.restock): a
+ * piece that came back good does, a defective or lost one does not. Never
+ * throws: the money has moved whatever happens here.
  */
-async function settleOrder(orderId: string, refundId: string): Promise<{ cancelled: boolean; told: boolean; courierBooked: boolean }> {
-  const out = { cancelled: false, told: false, courierBooked: false };
+async function settleOrder(orderId: string, refundId: string): Promise<{ cancelled: boolean; told: boolean; courierBooked: boolean; restocked: boolean }> {
+  const out = { cancelled: false, told: false, courierBooked: false, restocked: false };
   try {
     const db = admin.firestore();
     const ref = db.collection("orders").doc(orderId);
@@ -131,7 +133,14 @@ async function settleOrder(orderId: string, refundId: string): Promise<{ cancell
       out.cancelled = r.changed;
       out.courierBooked = r.changed && !!o.awbNumber;
       if (!r.changed && r.from !== "cancelled") return out;
-    } else if (status !== "cancelled") return out;
+    } else if (status !== "cancelled") {
+      const refund = (await db.collection(COLL).doc(refundId).get()).data() as any;
+      if (refund?.restock === true && !o.clearanceLines?.length) {
+        const { releaseMaterialForOrder } = await import("./materials");
+        out.restocked = (await releaseMaterialForOrder(db, ref)).length > 0;
+      }
+      return out;
+    }
     const mails = await db.collection("emailMessages").where("relatedOrderId", "==", orderId).get();
     if (mails.docs.some((d) => d.get("usecaseKey") === "order_cancelled" && d.get("status") === "sent")) return { ...out, told: true };
     const sent = await notifyOrderStatus(db, orderId, "cancelled");
@@ -221,6 +230,17 @@ export const adminPhonePeRefund = functionsV1.runWith({ timeoutSeconds: 60 }).ht
         ? `Only ${inr(left)} of this payment is left to refund`
         : "This payment has already been refunded in full");
     }
+    // All of it, on a parcel already sent: does the piece go back to stock?
+    // Asked before the money moves, never guessed.
+    const { normalizeOrderStatus } = await import("./orderStatus");
+    const status = normalizeOrderStatus(o.status, o.paymentStatus, o);
+    const askStock = amountPaise >= left && !NOT_SENT.has(status) && status !== "cancelled";
+    if (askStock && typeof data?.restock !== "boolean") {
+      throw new HttpsError("failed-precondition", "This parcel was already sent: say whether the piece goes back to stock. Refresh the page and try again.");
+    }
+    if (askStock && data.restock && o.clearanceLines?.length) {
+      throw new HttpsError("failed-precondition", "This order's pieces are on the clearance page already, so they can't go back to stock too. Choose refund only.");
+    }
     const ref = String(o.orderNumber || orderId.slice(-8)).replace(/[^A-Za-z0-9]/g, "");
     const refundId = `RF${ref}${Date.now().toString().slice(-7)}`.slice(0, 34);
     const now = Date.now();
@@ -228,11 +248,12 @@ export const adminPhonePeRefund = functionsV1.runWith({ timeoutSeconds: 60 }).ht
       orderId, orderNumber: o.orderNumber || null,
       originalTransactionId: String(o.paymentTransactionId),
       amountPaise, reason, state: "CREATED", createdAt: now, createdBy: uid, updatedAt: now,
+      ...(askStock ? { restock: data.restock } : {}),
     });
     tx.update(orderRef, {
       phonepeRefundReservedPaise: reserved + amountPaise,
       phonepeRefunds: admin.firestore.FieldValue.arrayUnion({
-        id: refundId, amountPaise, reason, state: "CREATED", at: now, by: uid,
+        id: refundId, amountPaise, reason, state: "CREATED", at: now, by: uid, ...(askStock ? { restock: data.restock } : {}),
       }),
       updatedAt: now,
     });
