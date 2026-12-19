@@ -381,7 +381,7 @@ function AdminOrdersPageInner() {
 
       // Load all label PDFs from base64 data (fetched by backend)
       // A label is either a PDF (RapidShyp, Delhivery) or an image (Shipmozo).
-      const labelPdfs: Array<{ orderNumber: string; pdf?: PDFDocument; image?: Uint8Array; asIs?: boolean }> = [];
+      const labelPdfs: Array<{ orderNumber: string; pdf?: PDFDocument; image?: Uint8Array; asIs?: boolean; a4Corner?: boolean }> = [];
       const loadErrors: Array<{ orderNumber: string; error: string }> = [];
 
       for (const label of results.labels as any[]) {
@@ -415,7 +415,7 @@ function AdminOrdersPageInner() {
           const pdf = await PDFDocument.load(bytes, { ignoreEncryption: true });
           console.log(`Loaded PDF for ${label.orderNumber}, pages: ${pdf.getPageCount()}`);
           
-          labelPdfs.push({ orderNumber: label.orderNumber, pdf, asIs: !!label.asIs });
+          labelPdfs.push({ orderNumber: label.orderNumber, pdf, asIs: !!label.asIs, a4Corner: !!label.a4Corner });
         } catch (error) {
           const errorMsg = error instanceof Error ? error.message : 'Unknown error';
           console.error(`Failed to load label for ${label.orderNumber}:`, errorMsg);
@@ -450,7 +450,7 @@ function AdminOrdersPageInner() {
       const asIsLabels = labelPdfs.filter((e) => e.asIs);
       if (asIsLabels.length) {
         labelPdfs.splice(0, labelPdfs.length, ...labelPdfs.filter((e) => !e.asIs));
-        const made = await amazonLabelsPdf(asIsLabels);
+        const made = await amazonLabelsPdf(asIsLabels, labelFormat);
         loadErrors.push(...made.errors);
         const aUrl = URL.createObjectURL(made.blob);
         const a = document.createElement("a");

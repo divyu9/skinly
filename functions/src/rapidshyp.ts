@@ -761,7 +761,9 @@ export const bulkFetchLabels = onCall(async (data: any, context: any) => {
       try {
         const { shipmozoLabelData } = await import("./shipmozo");
         const dataUrl = await shipmozoLabelData(String(order.awbNumber), String(order.courierName || ""));
-        labels.push({ orderId: snap.id, orderNumber: label, pngBase64: dataUrl.replace(/^data:image\/\w+;base64,/, ""), asIs });
+        const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+        // Amazon's is a PDF: a 4×6 label in the corner of an A4 page.
+        labels.push({ orderId: snap.id, orderNumber: label, ...(dataUrl.startsWith("data:application/pdf") ? { pdfBase64: base64, a4Corner: true } : { pngBase64: base64 }), asIs });
       } catch (e: any) {
         errors.push({ orderId: snap.id, orderNumber: label, error: e?.message || "Shipmozo label failed" });
       }

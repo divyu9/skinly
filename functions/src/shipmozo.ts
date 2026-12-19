@@ -244,19 +244,35 @@ export async function cancelShipmozo(order: any, orderRef: admin.firestore.Docum
  */
 export const isAmazonCourier = (courierName: string) => /amazon/i.test(courierName || "");
 
-/** A Shipmozo label as a PNG data URL (bulk printing in rapidshyp.ts uses it too). */
+/**
+ * Amazon's own label, as a PDF. Shipmozo's plain answer is a PNG in its own
+ * layout, which Amazon refuses at pickup; the courier's real label comes only
+ * with type_of_label=PDF, as a link that works for an hour (found 19 Dec 2026;
+ * the parameter is not in any public document). Never falls back to the PNG.
+ */
+async function amazonLabel(awb: string): Promise<string> {
+  const r = await smz(`get-order-label/${encodeURIComponent(awb)}?type_of_label=PDF`);
+  const url = Array.isArray(r.data?.data) ? String(r.data.data[0]?.label || "") : "";
+  if (!r.ok || !url.startsWith("https://")) throw new Error(`Shipmozo has not given Amazon's own label yet (${why(r)}). Try again in a few minutes`);
+  const res = await fetch(url);
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (!res.ok || buf.subarray(0, 5).toString() !== "%PDF-") throw new Error(`Amazon's label could not be downloaded (HTTP ${res.status})`);
+  return `data:application/pdf;base64,${buf.toString("base64")}`;
+}
+
+/** A Shipmozo label as a data URL: a PNG, or Amazon's own PDF (bulk printing in rapidshyp.ts uses it too). */
 export async function shipmozoLabelData(awb: string, courierName = ""): Promise<string> {
+  // Amazon Shipping takes only its own label at pickup: it goes out exactly as it came.
+  if (isAmazonCourier(courierName)) return amazonLabel(awb);
   const r = await smz(`get-order-label/${encodeURIComponent(awb)}`);
   const label = Array.isArray(r.data?.data) ? String(r.data.data[0]?.label || "") : "";
   if (!r.ok || !label.startsWith("data:image")) throw new Error(`Shipmozo did not return a label (${why(r)})`);
-  // Amazon Shipping takes only its own label at pickup: it goes out exactly as it came.
-  if (isAmazonCourier(courierName)) return label;
   // Our logo across the top, the courier's under the order barcode (labelBrand.ts).
   const { brandShipmozoLabel } = await import("./labelBrand");
   return brandShipmozoLabel(label, courierName);
 }
 
-/** The label (Shipmozo returns a PNG data URL). */
+/** The label: a PNG data URL, or a PDF one for Amazon. */
 export const shipmozoLabel = onCall(async (data: any, context: any) => {
   await requireAdmin(context);
   const o = (await admin.firestore().collection("orders").doc(String(data?.orderId || "")).get()).data() as any;
