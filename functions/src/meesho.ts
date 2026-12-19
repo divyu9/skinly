@@ -416,6 +416,8 @@ async function importLabels(data: any, uid: string) {
       stockError = "The labels are saved, but the website's stock was not lowered for them";
     }
   }
+  // Insights only: the labels themselves are saved by now.
+  await ordersFromLabels(labels, sales, rets).catch((e) => console.error("[meesho] order history", e?.message || e));
   return { added, already, use, stock, stockError };
 }
 
@@ -723,16 +725,52 @@ async function saveOrders(data: any) {
     add.set(no, [sku, on, String(r?.status || "").toUpperCase().replace(/[^A-Z_]/g, "").slice(0, 30), Math.max(1, Math.min(50, Math.floor(Number(r?.qty) || 1))), Math.max(0, Math.min(1e6, Number(r?.amount) || 0))]);
   }
   if (!add.size) throw new HttpsError("invalid-argument", "No orders were found in that file");
-  const added = await db().runTransaction(async (tx) => {
-    const cur = unpack(((await tx.get(ordersRef())).data() as any)?.orders) || {};
+  const added = await mergeOrders((cur) => {
     let n = 0;
-    for (const [no, o] of add) { if (!cur[no]) n++; cur[no] = o; }
+    for (const [no, o] of add) {
+      if (!cur[no]) n++;
+      // Meesho's orders file still says DELIVERED for what the returns list says the buyer sent back.
+      cur[no] = cur[no]?.[2] === "CUSTOMER_RETURN" ? [o[0], o[1], "CUSTOMER_RETURN", o[3], o[4]] : o;
+    }
+    return n;
+  });
+  return { added, updated: add.size - added };
+}
+
+/** Changes the kept orders in one go; nothing is written when `change` returns 0 and `always` is off. */
+async function mergeOrders(change: (cur: Record<string, Order>) => number, always = true): Promise<number> {
+  return db().runTransaction(async (tx) => {
+    const cur: Record<string, Order> = unpack(((await tx.get(ordersRef())).data() as any)?.orders) || {};
+    const n = change(cur);
+    if (!n && !always) return 0;
     const orders = pack(cur);
     if (orders.length > 900_000) throw new HttpsError("resource-exhausted", "There are too many orders to keep in one place now. Tell the developer.");
     tx.set(ordersRef(), { orders, count: Object.keys(cur).length, updatedAt: Date.now() }, { merge: true });
     return n;
   });
-  return { added, updated: add.size - added };
+}
+
+/** The day's labels and the returns list feed the history too, so the orders file is needed only for what came before them. */
+async function ordersFromLabels(labels: Map<string, Array<{ sku: string; qty: number; orderNo: string }>>, sales: Map<string, any>, rets: Map<string, any>) {
+  const today = new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
+  await mergeOrders((cur) => {
+    let n = 0;
+    for (const [awb, lines] of labels) {
+      const ret = rets.get(awb), sale = sales.get(awb);
+      lines.forEach((l, i) => {
+        if (!l.orderNo) return;
+        const had = cur[l.orderNo];
+        if (ret) {
+          const status = ret.type === "customer" ? "CUSTOMER_RETURN" : ret.type === "rto" ? (ret.state === "delivered" ? "RTO_COMPLETE" : "RTO_LOCKED") : "";
+          if (had && status && had[2] !== status) { cur[l.orderNo] = [had[0], had[1], status, had[3], had[4]]; n++; }
+        } else if (!had) {
+          // A label is one amount, whatever the number of products on it.
+          cur[l.orderNo] = [l.sku, sale?.on || today, "LABEL", l.qty, i ? 0 : sale?.amount || 0]; n++;
+        }
+      });
+    }
+    return n;
+  }, false);
 }
 
 /** The orders, and what their SKUs are. Some SKUs are left for the next call (`more`) when there are many new ones. */

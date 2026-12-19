@@ -15,7 +15,7 @@ export type History = { orders: Array<[orderNo: string, o: [sku: string, on: str
 export function withOrders(parcels: Known[], history: History | null): Known[] {
   if (!history?.orders.length) return parcels;
   const by = new Map(history.orders), seen = new Set<string>(), out: Known[] = [];
-  const rto = (st: string): Known["ret"] => (/^RTO/.test(st) ? { state: /COMPLETE|LOCKED/.test(st) ? "delivered" : "transit", type: "rto", reason: "", on: "" } : null);
+  const rto = (st: string): Known["ret"] => (/^RTO/.test(st) ? { state: /COMPLETE|LOCKED/.test(st) ? "delivered" : "transit", type: "rto", reason: "", on: "" } : st === "CUSTOMER_RETURN" ? { state: "delivered", type: "customer", reason: "", on: "" } : null);
   for (const p of parcels) {
     if (p.returnAwb) { out.push(p); continue; }
     const mine = p.orderNos.map((o) => by.get(o)).filter((o) => !!o);

@@ -98,7 +98,7 @@ export function Insights({ index, shelf }: { index: ScanIndex; shelf: Shelf }) {
         <summary className="cursor-pointer font-semibold">Meesho's orders files{history?.orders.length ? `: ${history.orders.length.toLocaleString("en-IN")} orders, last added ${when(history.at)}` : ""}</summary>
         <div className="mt-3 space-y-2">
           <DropZone accept=".csv" multiple busy={busy} onFiles={(f) => void addOrders(f)}><span className="font-semibold">Add orders files (.csv)</span></DropZone>
-          <p className="text-sm text-muted-foreground">Download them on Meesho under Orders. An order that is already here is only brought up to date, never counted twice, so add the latest file about once a week: it also says which parcels came back. Stock is not changed.</p>
+          <p className="text-sm text-muted-foreground">Download them on Meesho under Orders. Needed only once, for orders from before you uploaded labels here. Every label and returns list you upload since then is added by itself. An order that is already here is never counted twice, and stock is not changed.</p>
         </div>
       </details>
 
