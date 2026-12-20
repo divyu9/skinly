@@ -902,7 +902,8 @@ function AdminProductsPageInner() {
       </div>
 
       <Tabs defaultValue="products" className="space-y-6">
-        <TabsList>
+        {/* The open tab is solid black, like the open page in the sidebar. */}
+        <TabsList className="h-auto w-full gap-1 border p-1 sm:w-fit [&>button]:h-11 [&>button]:px-3 [&>button]:font-semibold sm:[&>button]:px-6 sm:[&>button]:text-base [&>button:hover]:bg-background [&>button[data-state=active]]:bg-foreground [&>button[data-state=active]]:text-background">
           <TabsTrigger value="products">Products</TabsTrigger>
           <TabsTrigger value="rolls">Rolls Management</TabsTrigger>
           <TabsTrigger value="cutouts">Cutouts</TabsTrigger>

@@ -48,6 +48,8 @@ export function CutoutsManagement() {
   const [busy, setBusy] = useState<string | null>(null);
   const [staged, setStaged] = useState<{ id: string; dataUrl: string; turns: number } | null>(null);
   const [adding, setAdding] = useState(false);
+  // The design whose photo is open full size.
+  const [viewing, setViewing] = useState<any | null>(null);
   const [draft, setDraft] = useState({ cutoutNumber: "", designName: "", sheetsAvailable: "0", finish: "3D Textured", aliases: "" });
   // The cutout being edited, or null. Shares the form with "Add".
   const [editing, setEditing] = useState<any | null>(null);
@@ -345,9 +347,10 @@ export function CutoutsManagement() {
               <CardContent className="flex flex-wrap items-center gap-3 p-3">
                 <button
                   type="button"
-                  onClick={() => { uploadFor.current = c._id; fileRef.current?.click(); }}
+                  onClick={() => { if (c.rawImageUrl) setViewing(c); else { uploadFor.current = c._id; fileRef.current?.click(); } }}
                   className="group relative size-14 shrink-0 overflow-hidden rounded-lg border bg-muted"
-                  title={c.rawImageUrl ? "Replace design photo" : "Upload design photo"}
+                  title={c.rawImageUrl ? "See the photo full size" : "Upload design photo"}
+                  aria-label={`${c.rawImageUrl ? "See" : "Upload"} the photo of ${c.cutoutNumber}`}
                 >
                   {busy === c._id ? (
                     <div className="flex size-full items-center justify-center"><Loader2Icon className="size-4 animate-spin" /></div>
@@ -355,7 +358,7 @@ export function CutoutsManagement() {
                     <>
                       <img src={c.rawImageUrl} alt="" className="size-full object-cover" />
                       <span className="absolute inset-0 hidden items-center justify-center bg-black/50 group-hover:flex">
-                        <UploadIcon className="size-4 text-white" />
+                        <SearchIcon className="size-4 text-white" />
                       </span>
                     </>
                   ) : (
@@ -454,6 +457,21 @@ export function CutoutsManagement() {
           </CardContent></Card>
         )}
       </div>
+
+      <Dialog open={!!viewing} onOpenChange={(o) => { if (!o) setViewing(null); }}>
+        <DialogContent className="sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{viewing?.cutoutNumber} <span className="font-normal text-muted-foreground">{viewing?.designName}</span></DialogTitle>
+          </DialogHeader>
+          {viewing && <img src={viewing.rawImageUrl} alt={viewing.designName || viewing.cutoutNumber} className="mx-auto max-h-[70vh] max-w-full rounded-lg object-contain" />}
+          <DialogFooter>
+            <Button variant="outline" asChild><a href={viewing?.rawImageUrl} target="_blank" rel="noreferrer">Open in a new tab</a></Button>
+            <Button onClick={() => { uploadFor.current = viewing._id; setViewing(null); fileRef.current?.click(); }}>
+              <UploadIcon className="mr-1.5 size-4" /> Replace photo
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={adding || !!editing} onOpenChange={(o) => { if (!o && !saving) closeForm(); }}>
         <DialogContent>
