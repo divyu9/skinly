@@ -16,7 +16,8 @@ import { searchRows } from "@/lib/search-match";
 import { desk, DropZone, fail, lastSeen, Photo, when } from "./common.tsx";
 import { compareStock, isLinked, levelFor, linkByName, meeshoNames, planSheet, readLabelPdf, readName, readReturnsCsv, setLinks, type Label, type Links, type Plan, type Sheet, type Unknown } from "./files.ts";
 import { finishedCodes, mustZero, notIn, planAll, tidyCode, useStockFile, type StockFile } from "./use-stock-file.ts";
-import { skinsLeft, useDesignStock, type Shelf } from "./use-design-stock.ts";
+import { putBack, skinsLeft, useDesignStock, type DesignStock, type Shelf } from "./use-design-stock.ts";
+import { StockEdit } from "./StockEdit.tsx";
 import { LinkSku } from "./LinkSku.tsx";
 import { Expected, type Mark } from "./Expected.tsx";
 import { signal } from "./beep.ts";
@@ -316,7 +317,7 @@ function StockUpdate({ pieces, file, shelf, onLink, refresh, onChanged, settings
     try {
       // Never from the copy shown at opening: a phone may have added a return since.
       const [{ sheet, empty }, now] = await Promise.all([file.open(f), refresh()]);
-      const p = planAll(sheet, empty, now.pieces, compareStock(sheet, (d) => !!shelf.byKey.get(d)?.has).refill, (d) => levelFor(skinsLeft(shelf.byKey.get(d)), now.settings.keepEach || KEEP_EACH));
+      const p = planAll(sheet, empty, now.pieces, compareStock(sheet, (d) => shelf.byKey.get(d)).refill, (d) => levelFor(skinsLeft(shelf.byKey.get(d)), now.settings.keepEach || KEEP_EACH));
       setMade({ plan: p, sheet });
       if (!p.changes.size && !p.settled.length) { toast.info("Meesho's stock is already right. Nothing to upload."); return; }
       await file.download(sheet, p);
@@ -453,7 +454,7 @@ function StockSheet({ settings, pieces, fresh, file, shelf, onLink, linked, onCh
   const plan = useMemo(() => {
     if (!data || !shelf.list) return null;
     const zero = [...offers.filter((c) => !skip.has(c)), ...typedCodes].filter((c) => !setCodes.some((s) => s.code === c));
-    return planSheet(data.sheet, pieces, zero, setCodes, compareStock(data.sheet, (d) => !!shelf.byKey.get(d)?.has).refill, (d) => levelFor(skinsLeft(shelf.byKey.get(d)), each));
+    return planSheet(data.sheet, pieces, zero, setCodes, compareStock(data.sheet, (d) => shelf.byKey.get(d)).refill, (d) => levelFor(skinsLeft(shelf.byKey.get(d)), each));
   }, [data, shelf, pieces, offers, skip, typedCodes, setCodes, each]);
 
   // A sheet waits to be marked as uploaded, and something changed after it was made.
@@ -496,7 +497,7 @@ function StockSheet({ settings, pieces, fresh, file, shelf, onLink, linked, onCh
           <div className="space-y-1">
             <FieldLabel htmlFor="ms">Restocked designs: set stock on Meesho</FieldLabel>
             <Input id="ms" value={setText} onChange={(e) => setSetText(e.target.value)} placeholder="R-17=10, M-135=5" className="font-mono" />
-            <p className="text-xs text-muted-foreground">Applies to every phone of that design. This is Meesho only: add the website's sheets in Products, under Rolls Management or Cutouts.</p>
+            <p className="text-xs text-muted-foreground">Applies to every phone of that design. This is Meesho only: to add sheets to the website as well, use the Skinly stock tab.</p>
           </div>
         </div>
         {wrong && <p className="text-sm text-destructive">Write codes like M-147, and restocks like R-17=10.</p>}
@@ -554,7 +555,7 @@ export function ShelfStock({ shelf, file, pieces, onSheet }: { shelf: Shelf; fil
     });
   }, []);
 
-  const meesho = useMemo(() => (sheet && shelf.list ? compareStock(sheet, (d) => !!shelf.byKey.get(d)?.has) : null), [sheet, shelf]);
+  const meesho = useMemo(() => (sheet && shelf.list ? compareStock(sheet, (d) => shelf.byKey.get(d)) : null), [sheet, shelf]);
   const ready = useMemo(() => {
     const m = new Map<string, number>();
     for (const p of pieces) if (p.status === "ready" && p.design) { const k = tidyCode(p.design) || p.design; m.set(k, (m.get(k) || 0) + 1); }
@@ -578,11 +579,22 @@ export function ShelfStock({ shelf, file, pieces, onSheet }: { shelf: Shelf; fil
     try { const r = await desk("zeroWebsite", { codes }); toast.success(`Website stock is 0 for ${r.done.length} ${r.done.length === 1 ? "design" : "designs"}`); } catch (e) { fail(e); } finally { setBusy(false); }
   };
 
+  const back = async (d: DesignStock) => {
+    setBusy(true);
+    try { await putBack(d); toast.success(`${d.code} goes back on sale on Meesho with the next stock sheet`); } catch (e) { fail(e); } finally { setBusy(false); }
+  };
+  const fix = (d: DesignStock) => check.has(d.key) && (
+    <div className="mt-1 flex flex-wrap gap-1 md:mt-0 md:justify-end">
+      <Button size="sm" variant="outline" className="h-10 md:h-8" disabled={busy} onClick={() => void zero([d.code])}>Set website to 0</Button>
+      <Button size="sm" variant="outline" className="h-10 md:h-8" disabled={busy} onClick={() => void back(d)}>Put back on Meesho</Button>
+    </div>
+  );
+
   return (
     <Card>
       <CardHeader><CardTitle>Skinly stock, live</CardTitle></CardHeader>
       <CardContent className="space-y-4">
-        <p className="text-sm text-muted-foreground">One sheet makes one skin for any phone. It comes off here when goskinly.com sells it or a Meesho label is uploaded.{!meesho && " Choose Meesho's inventory file in Returns once to see Meesho's side here."}</p>
+        <p className="text-sm text-muted-foreground">One sheet makes one skin for any phone. It comes off here when goskinly.com sells it or a Meesho label is uploaded. New sheets came, or the count is wrong? Change it here and press Save: the website follows at once, and Meesho with the next stock sheet.{!meesho && " Choose Meesho's inventory file in Returns once to see Meesho's side here."}</p>
         {file.saved === null && (
           <div role="alert" className="space-y-2 rounded-xl border-2 border-red-600 bg-red-50 p-4 text-sm text-red-950">
             <p><b>Meesho's inventory file is missing, so no stock sheet can be made.</b> A design set to 0 here stays on sale on Meesho.</p>
@@ -599,7 +611,7 @@ export function ShelfStock({ shelf, file, pieces, onSheet }: { shelf: Shelf; fil
         {check.size > 0 && (
           <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
             <p className="font-semibold">{check.size} {check.size === 1 ? "design is" : "designs are"} at 0 on Meesho, but the website still sells {check.size === 1 ? "it" : "them"}.</p>
-            <p>If the sheets are really finished, set the website to 0. If you do have them, put them back on Meesho in Stock sheet, like M-147=1.</p>
+            <p>If the sheets are really finished, set the website to 0. If you do have them, press Put back on Meesho beside the design: they go on sale with the next stock sheet.</p>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="outline" className="bg-white" onClick={() => setShow("check")}>See {check.size === 1 ? "it" : "them"}</Button>
               <Button size="sm" disabled={busy} onClick={() => void zero([...check].map((k) => shelf.byKey.get(k)!.code).slice(0, 60))}>All finished: set the website to 0</Button>
@@ -625,9 +637,9 @@ export function ShelfStock({ shelf, file, pieces, onSheet }: { shelf: Shelf; fil
                     <p className="font-mono text-base font-bold">{d.code}</p>
                     <p className="truncate text-xs text-muted-foreground">{d.name}</p>
                     <p className="text-xs">{m ? `Meesho ${m.live} of ${m.listings} on sale` : "Not on Meesho"}{ready.get(d.key) ? ` · ${ready.get(d.key)} ready` : ""}</p>
-                    {check.has(d.key) && <Button size="sm" variant="outline" className="mt-1 h-10" disabled={busy} onClick={() => void zero([d.code])}>Set website to 0</Button>}
+                    <div className="mt-2"><StockEdit d={d} low={d.left <= LOW[d.unit]} onMeesho={!!m} /></div>
+                    {fix(d)}
                   </div>
-                  <p className={`shrink-0 text-right text-2xl font-bold tabular-nums ${!d.has ? "text-destructive" : d.left <= LOW[d.unit] ? "text-amber-700" : ""}`}>{d.left}<span className="block text-xs font-normal">{d.unit === "m" ? "m" : d.left === 1 ? "sheet" : "sheets"}</span></p>
                 </div>
               );
             })}
@@ -643,10 +655,10 @@ export function ShelfStock({ shelf, file, pieces, onSheet }: { shelf: Shelf; fil
                   return (
                     <tr key={`${d.unit}-${d.code}`} className="[&>td]:px-2 [&>td]:py-2">
                       <td><div className="flex min-w-48 items-center gap-3"><Photo src={photos.get(d.key) || d.image} className="size-12" /><div><span className="font-mono font-bold">{d.code}</span><span className="block text-xs text-muted-foreground">{d.name}</span></div></div></td>
-                      <td className={`whitespace-nowrap text-right text-lg font-bold tabular-nums ${!d.has ? "text-destructive" : d.left <= LOW[d.unit] ? "text-amber-700" : ""}`}>{d.left} <span className="text-xs font-normal">{d.unit === "m" ? "m" : d.left === 1 ? "sheet" : "sheets"}</span></td>
+                      <td className="whitespace-nowrap text-right"><StockEdit d={d} low={d.left <= LOW[d.unit]} onMeesho={!!m} /></td>
                       <td className="whitespace-nowrap tabular-nums">{m ? `${m.live} of ${m.listings}` : "—"}</td>
                       <td className="tabular-nums">{ready.get(d.key) || "—"}</td>
-                      <td className="text-right">{check.has(d.key) && <Button size="sm" variant="outline" disabled={busy} onClick={() => void zero([d.code])}>Set website to 0</Button>}</td>
+                      <td className="text-right">{fix(d)}</td>
                     </tr>
                   );
                 })}

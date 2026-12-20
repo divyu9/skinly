@@ -164,11 +164,13 @@ export const rowDesign = (sku: string) => { if (isNumber(sku)) return codeKey(pa
 export const pieceKey = (sku: string) => { const p = parseSku(sku); return p && p.device !== "?" ? `${codeKey(p.design)}|${norm(p.device)}` : norm(sku); };
 
 export type SheetRow = {
+  /** When a sheet uploaded later set this count (absent: the file's own). */
+  at?: number;
   r: number; sku: string; stock: number; design: string; name: string;
   /** `stock` is worked out since the file was downloaded, not read from it. */
   est?: boolean;
 };
-export type Sheet = { name: string; files: Record<string, Uint8Array>; path: string; xml: string; rows: SheetRow[] };
+export type Sheet = { name: string; files: Record<string, Uint8Array>; path: string; xml: string; rows: SheetRow[]; /** The file's date, once brought up to now. */ at?: number };
 
 const unescapeXml = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'")
   .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).replace(/&amp;/g, "&");
@@ -288,18 +290,23 @@ const canRefill = (sku: string) => !!parseSku(sku) && !/Nord-CE-5G$/i.test(sku);
  * and M-76 at exactly half: their number-only SKUs had been missed.)
  */
 const MOSTLY_LIVE = 0.8;
-export function compareStock(sheet: Sheet, has: (design: string) => boolean) {
+export function compareStock(sheet: Sheet, shelf: (design: string) => { has: boolean; backAt: number } | undefined) {
   const count = new Map<string, { listings: number; live: number }>();
+  // When Meesho's count of a design was last known: a sheet uploaded since, else the file itself.
+  const asOf = new Map<string, number>();
   for (const row of sheet.rows) {
     if (!row.design || !canRefill(row.sku)) continue;
     const c = count.get(row.design) || { listings: 0, live: 0 };
     c.listings++; if (row.stock > 0) c.live++;
+    asOf.set(row.design, Math.max(asOf.get(row.design) || 0, row.at || sheet.at || 0));
     count.set(row.design, c);
   }
   const refill = new Set<string>(), offMeesho: string[] = [];
   for (const [design, c] of count) {
-    if (!has(design)) continue;
-    if (c.live >= c.listings * MOSTLY_LIVE) refill.add(design); else offMeesho.push(design);
+    const d = shelf(design);
+    if (!d?.has) continue;
+    // At 0 on Meesho and restocked here after that: back on sale. Without the restock it may be off on purpose.
+    if (c.live >= c.listings * MOSTLY_LIVE || d.backAt > (asOf.get(design) || 0)) refill.add(design); else offMeesho.push(design);
   }
   return { count, refill, offMeesho: offMeesho.sort() };
 }
@@ -402,12 +409,13 @@ export function bringUpToDate(sheet: Sheet, fileAt: number, known: Known, sales:
   for (const s of sales) sold.set(s.sku, [...(sold.get(s.sku) || []), s]);
   return {
     ...sheet,
+    at: fileAt,
     rows: sheet.rows.map((r0) => {
       const row = isNumber(r0.sku) ? { ...r0, design: rowDesign(r0.sku) } : r0;
       const k = known[row.sku];
       const at = k ? k.at : fileAt;
       const gone = sold.size ? (sold.get(row.sku) || []).filter((s) => s.at > at).reduce((n, s) => n + s.qty, 0) : 0;
-      return k || gone ? { ...row, stock: Math.max(0, (k ? k.stock : row.stock) - gone), est: gone > 0 } : row;
+      return k || gone ? { ...row, stock: Math.max(0, (k ? k.stock : row.stock) - gone), est: gone > 0, ...(k ? { at: k.at } : {}) } : row;
     }),
   };
 }
