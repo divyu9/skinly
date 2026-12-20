@@ -294,11 +294,22 @@ const h12 = async (c: QueryCtx) => {
           });
         }
 };
+/**
+ * The admin's orders, newest first: one query for the list, the search and the
+ * counts, so Firestore can serve all three from the same data.
+ *
+ * Always ordered. These read limit(500) with no order, which takes documents by
+ * their random id: at 511 orders, 11 arbitrary ones (a Ready to ship parcel
+ * among them, #4169) vanished from every tab while search still found them.
+ * Past the cap it is now the oldest orders that drop off.
+ */
+const recentOrders = () => query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(3000));
+
 const h13 = async (c: QueryCtx) => {
   const { path, args, setData } = c;
   void path; void args; void setData;
   {
-          const q = query(collection(db, 'orders'), limit(500));
+          const q = recentOrders();
           c.unsubscribe = onSnapshot(q, (snap) => {
             let docs = snap.docs.map(d => normalizeOrder({ _id: d.id, ...d.data() }));
             docs.sort((a: any, b: any) => (b._creationTime || 0) - (a._creationTime || 0));
@@ -344,7 +355,7 @@ const h14 = async (c: QueryCtx) => {
            * The cap is a real ceiling, not a page size: past it, this needs
            * proper pagination or a search index rather than a bigger number.
            */
-          const q = query(collection(db, 'orders'), limit(1000));
+          const q = recentOrders();
           c.unsubscribe = onSnapshot(q, (snap) => {
             const term = args.searchTerm.trim().toLowerCase();
             // "#4025", "4025" and "4025 " are the same search.
@@ -460,7 +471,7 @@ const h19 = async (c: QueryCtx) => {
   const { path, args, setData } = c;
   void path; void args; void setData;
   {
-          const q = query(collection(db, 'orders'), limit(500));
+          const q = recentOrders();
           c.unsubscribe = onSnapshot(q, (snap) => {
             const docs = snap.docs.map(d => d.data() as any);
             const nonDeleted = docs.filter((d) => !d?.isDeleted);
@@ -1637,7 +1648,7 @@ const h65 = async (c: QueryCtx) => {
            * customer here, with the phone as a fallback for the handful of
            * older orders that carry no email.
            */
-          c.unsubscribe = onSnapshot(query(collection(db, 'orders'), limit(1000)), async (snap) => {
+          c.unsubscribe = onSnapshot(recentOrders(), async (snap) => {
             const rows = snap.docs
               .map(d => normalizeOrder({ _id: d.id, ...d.data() }))
               .filter((o: any) => !o.isDeleted);
