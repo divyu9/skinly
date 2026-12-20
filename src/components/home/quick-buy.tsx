@@ -9,6 +9,7 @@ import { ModelSelectorDialog } from "@/components/product/ModelSelectorDialog";
 import { RequestModelDialog } from "@/components/product/RequestModelDialog";
 import { CoverageSelector } from "@/components/product/CoverageSelector";
 import { VariantSelector } from "@/components/product/VariantSelector";
+import { LensSelector, isWithLensVariant } from "@/components/product/LensSelector.tsx";
 import { SmartSetup, type SetupCartItem } from "@/pages/products/detail/_components/smart-setup.tsx";
 import { CashbackLine, cashbackAmount } from "@/pages/products/detail/_components/cashback-line.tsx";
 import { ShippingLine } from "@/pages/products/detail/_components/shipping-line.tsx";
@@ -117,6 +118,13 @@ export function QuickBuyBody({ slug, onDone, fixedDevice, hideThumb = false }: {
   const [resetKey, setResetKey] = useState(0);
   const needsDevice = isSkinProduct && needsDeviceSelector;
 
+  // A camera skin's "With Lens" finish is cut for one lens, asked here as on
+  // the product page: without it order #4169 was paid with no lens on it.
+  const needsLens = deviceCategory === "camera" && isWithLensVariant(product?.variants?.[variant]?.title);
+  const lensBrand = device?.brand || String(product?.brandName || product?.listingKind || "").replace(/\s*cameras?$/i, "").trim();
+  const [lensModel, setLensModel] = useState("");
+  useEffect(() => { setLensModel(""); }, [lensBrand]);
+
   const { isAdding, isBuyingNow, handleAddToCart, handleBuyNow } = useCartActions({
     product,
     selectedVariant: variant,
@@ -125,6 +133,8 @@ export function QuickBuyBody({ slug, onDone, fixedDevice, hideThumb = false }: {
     phoneBrand: device?.brand,
     coverage: isPhoneSkin ? (isTranzy ? "only_back" : coverage) : undefined,
     requiresDeviceSelection: needsDevice,
+    requiresLens: needsLens,
+    lensModel,
     extras,
     onAdded: () => setResetKey((n) => n + 1),
     // So the dashboard can count what the model page's buy box sells.
@@ -261,6 +271,10 @@ export function QuickBuyBody({ slug, onDone, fixedDevice, hideThumb = false }: {
         <VariantSelector variants={product.variants} selectedVariant={variant} onVariantChange={setVariant} label={variantLabel} />
       )}
 
+      {needsLens && (!needsDevice || device) && (
+        <LensSelector brand={lensBrand} value={lensModel} onChange={setLensModel} />
+      )}
+
       {/* Add-ons that fit the device, and the free gift — as on the product page. */}
       {inStock && isSkinProduct && device && (
         <SmartSetup
@@ -278,7 +292,7 @@ export function QuickBuyBody({ slug, onDone, fixedDevice, hideThumb = false }: {
       ) : needsDevice && !device ? null : (
         <div className="flex gap-2.5">
           <Button variant="outline" size="lg" disabled={busy}
-            onClick={async () => { await handleAddToCart(); onDone(); }}
+            onClick={async () => { await handleAddToCart(); if (!needsLens || lensModel.trim()) onDone(); }}
             className="sticker sticker-press h-12 flex-1 rounded-2xl border-ink text-[15px] font-bold">
             <ShoppingCartIcon className="mr-1.5 size-5" />
             {isAdding ? "Adding..." : extras.length ? `Add ${extras.length + 1}` : "Add to Cart"}

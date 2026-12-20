@@ -17,6 +17,11 @@ import { useEffect, useState } from "react";
 import { doc, getDoc } from "firebase/firestore";
 import { db } from "@/lib/firebase-db";
 import { RealPhotoButton } from "./RealPhotoButton.tsx";
+import { isWithLensVariant } from "@/components/product/LensSelector.tsx";
+
+/** Sold "With Lens" with no lens on the line. Where the "model" is itself a lens ("FE 50mm F1.8"), nothing is missing. */
+const lensMissing = (i: { variant?: string; lensModel?: string; phoneModel?: string }) =>
+  isWithLensVariant(i.variant) && !i.lensModel && !/\d\s*mm\b/i.test(String(i.phoneModel || ""));
 
 export interface OrderItem {
   productId: string;
@@ -215,6 +220,7 @@ export function OrderItemsTable({
                     {item.sku && <p>SKU: <span className="font-mono">{item.sku}</span></p>}
                     {item.phoneModel && <p>Model: {item.phoneModel}</p>}
                     {item.lensModel && <p className="font-semibold text-foreground">Lens: {item.lensModel}</p>}
+                    {lensMissing(item) && <p className="font-semibold text-red-600">Lens not chosen: ask the customer before cutting</p>}
                     {item.phoneBrand && <p>Brand: {item.phoneBrand}</p>}
                     {item.coverage && (
                       <p>
@@ -281,6 +287,12 @@ export function OrderItemsTable({
                         <Label className="text-xs">Phone model</Label>
                         <Input value={item.phoneModel || ""} onChange={(e) => { const n = [...itemsForm]; n[idx] = { ...n[idx], phoneModel: e.target.value }; onItemsFormChange(n); }} />
                       </div>
+                    </div>
+                  )}
+                  {isWithLensVariant(item.variant) && (
+                    <div>
+                      <Label className="text-xs">Lens</Label>
+                      <Input value={item.lensModel || ""} placeholder="e.g. Canon RF-S 18-45mm" onChange={(e) => { const n = [...itemsForm]; n[idx] = { ...n[idx], lensModel: e.target.value }; onItemsFormChange(n); }} />
                     </div>
                   )}
                   <div className="grid grid-cols-2 gap-2">
