@@ -2457,6 +2457,8 @@ const keyOf = (s) => String(s || "").toLowerCase().replace(/\(5g\)|\b5g\b|\b4g\b
 const FINISH_TABS = [
   ["matte", "Matte"], ["embossed", "3D Textured"], ["transparent", "Tranzy"], ["premium-leather", "Leather"], ["sparkling", "Sparkling"],
 ];
+const NEW_DAYS = 30;
+let createdById = null;
 function buyBoxFor(s, target, copy, products, allDesigns, data) {
   // Every model page with mockups gets it (owner, 9 Nov 2026; it began on the top 100).
   if (products.length < 12) return null;
@@ -2485,6 +2487,22 @@ function buyBoxFor(s, target, copy, products, allDesigns, data) {
     if (list.length < 4) continue;
     tabs.push({ key, label, count: inStock.filter((p) => p.finishType === key).length, slugs: list.map((d) => d.slug) });
     extra.push(...list);
+  }
+  /*
+   * New arrivals (owner, 21 Dec 2026): designs listed in the last NEW_DAYS
+   * days, newest first, as the second tab, which the buy box opens on. Best
+   * sellers stays tabs[0]: the page's text quotes its count. A design leaves
+   * this tab by itself once it is NEW_DAYS old.
+   */
+  createdById ||= new Map((data.products || []).map((p) => [p._id, Number(p._creationTime || p.createdAt || 0)]));
+  const since = Date.now() - NEW_DAYS * 864e5;
+  const fresh = ranked
+    .filter((d) => (createdById.get(d._id) || 0) >= since)
+    .sort((a, b) => (createdById.get(b._id) || 0) - (createdById.get(a._id) || 0))
+    .slice(0, 23);
+  if (fresh.length) {
+    tabs.splice(1, 0, { key: "new", label: "New arrivals", count: fresh.length, slugs: fresh.map((d) => d.slug) });
+    extra.push(...fresh);
   }
   const shown = [...new Map([...designs, ...extra].map((d) => [d.slug, d])).values()];
 

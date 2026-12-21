@@ -26,12 +26,16 @@ export default function ModelBuyBox({ data, hasH1 = false, onSeeAll }: {
   const t = data.target;
   const [params, setParams] = useSearchParams();
   const bySlug = new Map(box.designs.map((x) => [x.slug, x]));
-  const [slug, setSlug] = useState(() => (bySlug.has(params.get("design") || "") ? params.get("design")! : box.designs[0].slug));
-  const d = bySlug.get(slug) || box.designs[0];
-  const minPrice = Math.min(...box.designs.map((x) => x.price));
   // Older seo-data (before the tabs) has none: one "Best sellers" row of all.
   const tabs = box.tabs?.length ? box.tabs : [{ key: "best", label: "Best sellers", count: data.total, slugs: box.designs.map((x) => x.slug) }];
-  const [tabKey, setTabKey] = useState(tabs[0].key);
+  // Opens on New arrivals when the build made that tab (owner, 21 Dec 2026), so the latest designs come first.
+  const startTab = tabs.find((x) => x.key === "new" && x.slugs.some((s) => bySlug.has(s))) || tabs[0];
+  const [slug, setSlug] = useState(() => (bySlug.has(params.get("design") || "")
+    ? params.get("design")!
+    : (startTab.slugs.find((s) => bySlug.has(s)) || box.designs[0].slug)));
+  const d = bySlug.get(slug) || box.designs[0];
+  const minPrice = Math.min(...box.designs.map((x) => x.price));
+  const [tabKey, setTabKey] = useState(startTab.key);
   const tab = tabs.find((x) => x.key === tabKey) || tabs[0];
   /*
    * Stock as it is now, not as the night's build saw it: a design sold out (or
@@ -54,7 +58,8 @@ export default function ModelBuyBox({ data, hasH1 = false, onSeeAll }: {
   // Every design is on this page, in the grid below (with its "Show more").
   const toGrid = (e: React.MouseEvent) => {
     e.preventDefault();
-    if (onSeeAll) onSeeAll(tab.key === "best" ? null : tab.key);
+    // The grid filters by finish; New arrivals is not one, and the grid is already newest first.
+    if (onSeeAll) onSeeAll(tab.key === "best" || tab.key === "new" ? null : tab.key);
     else document.getElementById("all-designs")?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
@@ -221,7 +226,7 @@ export default function ModelBuyBox({ data, hasH1 = false, onSeeAll }: {
             </div>
             {more > 0 && (
               <p className="mt-2 text-xs text-muted-foreground">
-                {tab.count} {tab.key === "best" ? "" : `${tab.label} `}designs for the {t.model} ·{" "}
+                {tab.count} {tab.key === "best" ? "" : tab.key === "new" ? "new " : `${tab.label} `}designs for the {t.model} ·{" "}
                 <a href="#all-designs" onClick={toGrid} className="font-semibold text-brand hover:underline">see all ↓</a>
               </p>
             )}
