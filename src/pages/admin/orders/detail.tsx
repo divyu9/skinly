@@ -15,6 +15,7 @@ import type { Id } from "@/lib/firebase-api";
 import { OrderHeader, type OrderStatus, type PaymentStatus } from "./_components/OrderHeader.tsx";
 import { CustomerInfoCard, type CustomerFormData, type AddressFormData } from "./_components/CustomerInfoCard.tsx";
 import { OrderItemsTable, type ItemFormEntry } from "./_components/OrderItemsTable.tsx";
+import { ReturnPiecePanel } from "./_components/ReturnPiecePanel.tsx";
 import { PaymentRefundPanel, type RefundFormData } from "./_components/PaymentRefundPanel.tsx";
 import { ReferralPanel } from "./_components/ReferralPanel.tsx";
 import { SourceCard } from "./_components/SourceCard.tsx";
@@ -595,6 +596,8 @@ function OrderDetailPageInner() {
             onSaveItems={handleUpdateOrderItems}
             savingItems={savingItems}
           />
+
+          <ReturnPiecePanel order={order} />
 
           <PackingVideoPanel order={order} />
 

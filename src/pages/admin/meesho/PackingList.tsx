@@ -11,7 +11,7 @@ import type { ScanIndex } from "./scan-index.ts";
 import type { Shelf } from "./use-design-stock.ts";
 
 type Parcel = {
-  awb: string; page: string; packedAt?: number;
+  awb: string; page: string; packedAt?: number; freshInstead?: number;
   lines: Array<{ sku: string; qty: number; orderNo: string; design: string; returned: Array<{ name: string; brand: string; model: string; image: string; awb: string; scannedAt: number }> }>;
 };
 
@@ -54,6 +54,19 @@ export function PackingList({ version, index, shelf }: { version: number; index:
       if (undo) toast.success("Back on the packing list");
       else toast.success(awbs.length === 1 ? "Packed" : `${awbs.length} packed`, { action: { label: "Undo", onClick: () => void mark(awbs, true) } });
       if (showLog) await readLog();
+    } catch (e) { fail(e); } finally { setBusy(false); }
+  };
+  /* Packed from a fresh sheet: the returned piece stays in returns (owner, 22 Dec 2026). */
+  const packFresh = async (p: Parcel) => {
+    const n = p.lines.reduce((m, l) => m + l.returned.length, 0);
+    if (!window.confirm(`Packed ${p.awb} from a fresh sheet?\n\nThe returned ${n === 1 ? "piece stays" : `${n} pieces stay`} in returns for the next order, and ${n === 1 ? "1 sheet comes" : `${n} sheets come`} off stock.`)) return;
+    setBusy(true);
+    try {
+      const r = await desk("packedFresh", { awb: p.awb });
+      const key = `packing-${day.getTime()}`;
+      setParcels((ps) => { const next = (ps || []).map((x) => (x.awb === p.awb ? { ...x, packedAt: r.packedAt, freshInstead: r.freed } : x)); lastSeen.set(key, next); return next; });
+      if (r.stockError) toast.warning(r.stockError); else toast.success(r.freed ? "Packed · return kept in returns" : "Packed");
+      if (showLog) void readLog();
     } catch (e) { fail(e); } finally { setBusy(false); }
   };
   const done = (p: Parcel) => <Button variant="outline" className="h-11 shrink-0 border-2 bg-background text-foreground" disabled={busy} aria-label={`Packed ${p.awb}`} onClick={() => void mark([p.awb])}><CheckIcon className="size-4" /> Packed</Button>;
@@ -105,6 +118,7 @@ export function PackingList({ version, index, shelf }: { version: number; index:
                 {fromReturns.map((p) => (
                   <div key={p.awb} className="rounded-xl border-2 border-orange-500 bg-orange-50 p-4 text-orange-950">
                     <div className="flex items-start justify-between gap-3"><p className="break-all font-mono text-lg font-bold">{p.awb}</p>{done(p)}</div>
+                    <Button variant="ghost" className="mt-1 h-10 px-0 text-sm font-semibold text-orange-900 underline underline-offset-4 hover:bg-transparent" disabled={busy} onClick={() => void packFresh(p)}>Used a fresh sheet instead · keep the return</Button>
                     {saleText(known(p.awb)?.sale) && <p className="text-sm font-medium">{saleText(known(p.awb)?.sale)}</p>}
                     {p.page && <p className="break-all text-xs">{p.page}</p>}
                     {p.lines.map((l, i) => (
@@ -158,7 +172,7 @@ export function PackingList({ version, index, shelf }: { version: number; index:
                 return (
                   <div key={p.awb} className="space-y-2 py-3 text-sm">
                     <div className="flex items-start justify-between gap-3">
-                      <div><p className="break-all font-mono font-bold">{p.awb}</p><p>Packed {when(p.packedAt || 0)} · {[back && `${back} from returns`, all > back && `${all - back} cut new`].filter(Boolean).join(", ")}</p></div>
+                      <div><p className="break-all font-mono font-bold">{p.awb}</p><p>Packed {when(p.packedAt || 0)} · {[back && `${back} from returns`, all > back && `${all - back} cut new`].filter(Boolean).join(", ")}{p.freshInstead ? ` (fresh sheet used, ${p.freshInstead} return kept)` : ""}</p></div>
                       <Button variant="ghost" className="h-11 shrink-0" disabled={busy} onClick={() => void mark([p.awb], true)}>Undo</Button>
                     </div>
                     {p.lines.map((l, i) => <LabelProduct key={i} sku={l.sku} qty={l.qty} look={known(p.awb)?.look?.[i]} shelf={shelf} />)}

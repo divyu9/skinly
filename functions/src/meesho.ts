@@ -588,6 +588,134 @@ async function markPacked(data: any, uid: string) {
   return { ok: true, packedAt };
 }
 
+/**
+ * Packed from a fresh sheet, not the returned piece the list asked for (owner,
+ * 22 Dec 2026): parcels get packed through the day, and the returned piece is
+ * only noticed later. The piece goes back to ready (Clearance again if this
+ * sale had taken it off there, and the next Meesho sheet counts it), the sheet
+ * actually cut comes off the website's stock, and the parcel is marked packed.
+ */
+async function packedFresh(data: any, uid: string) {
+  const awb = cleanAwb(data?.awb);
+  const ref = db().collection("meeshoShipments").doc(awb);
+  const ship = (await ref.get()).data() as any;
+  if (!ship) throw new HttpsError("not-found", "No such parcel");
+  const ids: string[] = ship.readyPieces || [];
+  if (!ids.length) throw new HttpsError("failed-precondition", "This parcel has no returned piece to leave");
+  const freed: string[] = [], cut: Array<{ sku: string; qty: number }> = [];
+  for (const id of ids) {
+    const pref = db().collection("meeshoPieces").doc(id);
+    const sku = await db().runTransaction(async (tx) => {
+      const p = (await tx.get(pref)).data() as any;
+      if (!p || p.status !== "sold_meesho" || p.soldAwb !== awb) return null;
+      const cref = p.clearanceItemId ? db().collection("clearanceItems").doc(p.clearanceItemId) : null;
+      const c = cref ? ((await tx.get(cref)).data() as any) : null;
+      const del = admin.firestore.FieldValue.delete();
+      tx.update(pref, { status: "ready", onMeesho: false, soldAwb: del, soldOrderNo: del, soldAt: del, freedFrom: awb, freedAt: Date.now() });
+      if (cref && c?.status === "removed" && c.removedReason === "sold on Meesho") tx.update(cref, { status: "available", removedAt: del, removedReason: del });
+      return String(p.sku || "");
+    });
+    if (sku === null) continue;
+    freed.push(id);
+    const c = cut.find((x) => sameKey(x.sku) === sameKey(sku));
+    if (c) c.qty++; else cut.push({ sku, qty: 1 });
+  }
+  const packedAt = Date.now();
+  await ref.update({
+    readyPieces: ids.filter((id) => !freed.includes(id)), ...(freed.length ? { freshInstead: admin.firestore.FieldValue.arrayUnion(...freed) } : {}),
+    packedAt, packedBy: uid, updatedAt: packedAt,
+  });
+  let stockError = "";
+  if (cut.length && (await settings()).drawStock) {
+    try { await drawStock(cut); } catch (e: any) { console.error("[meesho] fresh cut draw-down", e); stockError = "Packed, but the website's stock was not lowered for the sheet cut"; }
+  }
+  return { ok: true, packedAt, freed: freed.length, stockError };
+}
+
+/*
+ * A goskinly.com order that a returned piece can fill (owner, 22 Dec 2026):
+ * the order page shows it, so the packer takes it out of returns instead of
+ * cutting a new one. Only Meesho returns (meeshoPieces, ready): website
+ * orders are prepaid and don't come back (owner). Matched on design code +
+ * phone brand and model.
+ */
+const designOf = (sku: unknown) => (String(sku || "").toUpperCase().match(/^[A-Z]{1,2}-\d+/) || [""])[0];
+const phoneKey = (brand: unknown, model: unknown) => { const b = norm(brand), m = norm(model); return b + (m.startsWith(b) ? m.slice(b.length) : m); };
+
+async function returnsForOrder(data: any) {
+  const orderId = String(data?.orderId || "");
+  const o = orderId ? ((await db().collection("orders").doc(orderId).get()).data() as any) : null;
+  if (!o) throw new HttpsError("not-found", "No such order");
+  const items: any[] = Array.isArray(o.items) ? o.items : [];
+  const want = items.map((it) => ({ design: designOf(it.sku), phone: it.phoneModel ? phoneKey(it.phoneBrand, it.phoneModel) : "" }));
+  const used: any[] = Array.isArray(o.returnPiecesUsed) ? o.returnPiecesUsed : [];
+  if (!want.some((w) => w.design && w.phone)) return { lines: [], used };
+  const pieces = await db().collection("meeshoPieces").where("status", "==", "ready").get();
+  const cids = pieces.docs.map((d) => (d.data() as any).clearanceItemId).filter(Boolean);
+  const cs = new Map<string, any>();
+  for (let i = 0; i < cids.length; i += 300) (await db().getAll(...cids.slice(i, i + 300).map((id: string) => db().collection("clearanceItems").doc(id)))).forEach((d) => cs.set(d.id, d.data()));
+  const all = pieces.docs.filter((d) => clearanceFree(cs.get((d.data() as any).clearanceItemId))).map((d) => { const p = d.data() as any; return {
+    kind: "meesho", id: d.id, design: String(p.design || designOf(p.sku)), phone: phoneKey(p.brand, p.model), brand: p.brand || "", model: p.model || "",
+    name: p.name || "", image: p.image || "", at: Number(p.scannedAt) || 0, from: "Meesho return", ref: p.awb || p.orderNo || "" }; });
+  return {
+    used,
+    lines: want.map((w, i) => ({ index: i, pieces: w.design && w.phone ? all.filter((p) => p.design === w.design && p.phone === w.phone).slice(0, 5) : [] })).filter((l) => l.pieces.length),
+  };
+}
+
+/**
+ * The packer took the returned piece for this order line. The piece is sold
+ * (and comes off Clearance, and off Meesho with the next sheet), and the sheet
+ * the order took from stock when it was confirmed is given back, since nothing
+ * was cut for it.
+ */
+async function useForOrder(data: any, uid: string) {
+  const orderId = String(data?.orderId || ""), index = Math.floor(Number(data?.index)), kind = "meesho", id = String(data?.id || "-");
+  const oref = db().collection("orders").doc(orderId || "-");
+  const o = (await oref.get()).data() as any;
+  if (!o) throw new HttpsError("not-found", "No such order");
+  const it = (o.items || [])[index];
+  if (!it) throw new HttpsError("invalid-argument", "No such line");
+  if (!o.materialConsumed || o.materialReleasedAt) throw new HttpsError("failed-precondition", "This order has not taken stock (not confirmed yet, or cancelled)");
+  if ((o.returnPiecesUsed || []).filter((u: any) => u.index === index).length >= (Number(it.quantity) || 1)) throw new HttpsError("failed-precondition", "This line already has its returned pieces");
+  const now = Date.now(), tag = { soldOrderId: orderId, soldOrderNo: o.orderNumber || "", soldAt: now, soldBy: uid };
+  await db().runTransaction(async (tx) => {
+    const pref = db().collection("meeshoPieces").doc(id);
+    const p = (await tx.get(pref)).data() as any;
+    if (p?.status !== "ready") throw new HttpsError("failed-precondition", "That piece is no longer in returns");
+    const cref = p.clearanceItemId ? db().collection("clearanceItems").doc(p.clearanceItemId) : null;
+    const c = cref ? ((await tx.get(cref)).data() as any) : null;
+    if (c && !clearanceFree(c)) throw new HttpsError("failed-precondition", "Someone is buying that piece on Clearance right now");
+    tx.update(pref, { status: "sold_site", ...tag });
+    if (cref && c && c.status !== "removed") tx.update(cref, { status: "removed", removedAt: now, removedReason: "used for a website order" });
+    tx.update(oref, { returnPiecesUsed: admin.firestore.FieldValue.arrayUnion({ index, kind, id, at: now }) });
+  });
+  // One piece's worth of the sheet or roll this line took goes back on the shelf.
+  let stockError = "";
+  try {
+    const { wanted } = await materialDemand(db(), [{ productId: it.productId, variant: it.variant, quantity: 1 }]);
+    for (const e of wanted.values()) {
+      const field = e.unit === "sheets" ? "sheetsAvailable" : "metersAvailable", ref = db().collection(e.collection).doc(e.docId);
+      await db().runTransaction(async (tx) => {
+        const before = Number(((await tx.get(ref)).data() as any)?.[field]) || 0;
+        tx.update(ref, { [field]: Number((before + e.amount).toFixed(4)), updatedAt: Date.now(), _move: { id: `return-piece-${orderId}-${index}-${now}`, reason: "return_piece", orderId, synced: true } });
+      });
+    }
+    // What the order took is now less by this much, so cancelling it later doesn't give the sheet back twice.
+    await db().runTransaction(async (tx) => {
+      const cur = (await tx.get(oref)).data() as any;
+      const rows: any[] = Array.isArray(cur?.materialConsumed) ? cur.materialConsumed.map((r: any) => ({ ...r })) : [];
+      for (const e of wanted.values()) {
+        const r = rows.find((x) => String(x.code).toUpperCase() === e.code.toUpperCase() && Number(x.before) > Number(x.after));
+        if (r) r.after = Number(Math.min(Number(r.before), Number(r.after) + e.amount).toFixed(4));
+      }
+      tx.update(oref, { materialConsumed: rows });
+    });
+    await syncStockForDesign(db(), [...wanted.values()].map((e) => e.code));
+  } catch (e: any) { console.error("[meesho] return piece stock", e); stockError = "Piece marked, but the sheet was not put back in stock"; }
+  return { ok: true, stockError };
+}
+
 async function packed(ships: any[]) {
   const ids = [...new Set<string>(ships.flatMap((x) => x.readyPieces || []))];
   const pieces = new Map<string, any>();
@@ -598,7 +726,7 @@ async function packed(ships: any[]) {
     parcels: ships.map((x) => {
       const left = (x.readyPieces || []).map((id: string) => pieces.get(id)).filter(Boolean);
       return {
-        awb: x.awb, page: x.page || "", packedAt: Number(x.packedAt) || 0,
+        awb: x.awb, page: x.page || "", packedAt: Number(x.packedAt) || 0, freshInstead: (x.freshInstead || []).length,
         lines: (x.lines || []).map((l: any) => {
           const mine: any[] = [];
           for (let n = 0; n < (Number(l.qty) || 1); n++) {
@@ -844,6 +972,9 @@ export const meeshoDesk = functionsV1.runWith({ memory: "1GB", timeoutSeconds: 1
     case "expected": return expectedReturns();
     case "packing": return packingList(data);
     case "packed": return markPacked(data, uid);
+    case "packedFresh": return packedFresh(data, uid);
+    case "returnsForOrder": return returnsForOrder(data);
+    case "useForOrder": return useForOrder(data, uid);
     case "packLog": return packLog();
     case "sheetData": { const [codes, sold] = await Promise.all([emptyDesigns(), salesSince(data)]); return { codes, ...sold }; }
     case "sheetUploaded": return sheetUploaded(data);
