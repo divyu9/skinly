@@ -111,6 +111,8 @@ let pendingHome: Promise<{ builtAt: number; tags: string[]; products: CatalogueP
 export type HomeRows = {
   bestsellers: string[];
   newDrops: string[];
+  /** Designs of the last weeks, one listing each. Missing from builds before 22 Dec 2026. */
+  arrivals?: string[];
   vibes: Array<{ slug: string; name: string; ids: string[] }>;
   sets: Array<{ design: string; ids: string[] }>;
   /** Counted at build time for the "Why Skinly" tiles. */

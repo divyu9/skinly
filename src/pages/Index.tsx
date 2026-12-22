@@ -15,6 +15,7 @@ const MobileNav = lazyWithReload(() => import("@/components/mobile-nav.tsx").the
 const ModelsMarquee = lazyWithReload(() => import("@/components/models-marquee.tsx").then(m => ({ default: m.ModelsMarquee })), "@/components/models-marquee.tsx#ModelsMarquee");
 const ExploreModels = lazyWithReload(() => import("@/components/explore-models.tsx").then(m => ({ default: m.ExploreModels })), "@/components/explore-models.tsx#ExploreModels");
 const TopPicksRows = lazyWithReload(() => import("@/components/home/home-rows.tsx").then(m => ({ default: m.TopPicksRows })), "@/components/home/home-rows.tsx#TopPicksRows");
+const NewArrivalsRow = lazyWithReload(() => import("@/components/home/home-rows.tsx").then(m => ({ default: m.NewArrivalsRow })), "@/components/home/home-rows.tsx#NewArrivalsRow");
 const VibeRows = lazyWithReload(() => import("@/components/home/home-rows.tsx").then(m => ({ default: m.VibeRows })), "@/components/home/home-rows.tsx#VibeRows");
 const MatchingSets = lazyWithReload(() => import("@/components/home/home-rows.tsx").then(m => ({ default: m.MatchingSets })), "@/components/home/home-rows.tsx#MatchingSets");
 const ExploreByBrand = lazyWithReload(() => import("@/components/explore-by-brand.tsx").then(m => ({ default: m.ExploreByBrand })), "@/components/explore-by-brand.tsx#ExploreByBrand");
@@ -183,9 +184,15 @@ export default function Index() {
 
       case "explore_models":
         return (
-          <LazySection key={key} reserve="min-h-[208px] md:min-h-[252px]">
-            <ExploreModels onRequestModelClick={() => setIsRequestModelOpen(true)} />
-          </LazySection>
+          <Fragment key={key}>
+            <LazySection reserve="min-h-[208px] md:min-h-[252px]">
+              <ExploreModels onRequestModelClick={() => setIsRequestModelOpen(true)} />
+            </LazySection>
+            {/* The latest designs, right under the search (home.json arrivals). */}
+            <LazySection reserve="">
+              <NewArrivalsRow />
+            </LazySection>
+          </Fragment>
         );
 
       case "category_explorer":

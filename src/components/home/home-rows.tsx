@@ -73,7 +73,7 @@ function hrefFor(p: CatalogueProduct, device: ActiveDevice | null) {
 const loadQuickBuy = () => import("./quick-buy.tsx");
 const QuickBuy = lazy(loadQuickBuy);
 
-export function HomeProductCard({ p, device, badge }: { p: CatalogueProduct; device: ActiveDevice | null; badge?: ReactNode }) {
+export function HomeProductCard({ p, device, badge, fill }: { p: CatalogueProduct; device: ActiveDevice | null; badge?: ReactNode; /** In a grid: as wide as its cell. */ fill?: boolean }) {
   const v = [...(p.variants || [])].filter((x) => x.price > 0).sort((a, b) => a.price - b.price)[0];
   const price = v?.price || 0;
   const mrp = Number(v?.compareAtPrice) || 0;
@@ -84,13 +84,13 @@ export function HomeProductCard({ p, device, badge }: { p: CatalogueProduct; dev
   const [buying, setBuying] = useState(false);
   const [opened, setOpened] = useState(false);
   return (
-    <div className="relative w-[164px] flex-shrink-0 snap-start md:w-[212px]">
+    <div className={cn("relative", !fill && "w-[164px] flex-shrink-0 snap-start md:w-[212px]")}>
     <Link to={hrefFor(p, device)} className="group block">
       <div className="overflow-hidden rounded-2xl border-2 border-ink/15 bg-card transition-all group-hover:-translate-y-0.5 group-hover:border-ink group-hover:shadow-[3px_3px_0_0_var(--ink)]">
         <div className="relative aspect-square overflow-hidden bg-muted">
           {p.images?.[0]?.url && (
             <img
-              {...responsiveImg(p.images[0].url, [200, 320, 440], "(min-width: 768px) 212px, 164px")}
+              {...responsiveImg(p.images[0].url, fill ? [320, 480, 640] : [200, 320, 440], fill ? "(min-width: 1024px) 25vw, (min-width: 768px) 33vw, 50vw" : "(min-width: 768px) 212px, 164px")}
               alt={p.title} loading="lazy" decoding="async" width={212} height={212}
               className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
             />
@@ -252,6 +252,47 @@ export function TopPicksRows({ title = "Top Picks For You" }: { title?: string }
         </Link>
       </div>
     </section>
+  );
+}
+
+// ─── New arrivals ────────────────────────────────────────────────────────────
+
+export function NewArrivalsRow() {
+  const home = useHome();
+  const device = useMyDevice();
+  const items = home ? ids(home.rows.arrivals || [], home.byId) : [];
+  if (home !== undefined && !items.length) return null;
+  return (
+    <section className="container mx-auto space-y-5 px-4 py-10 md:py-12">
+      <RowHeader title="New arrivals" sub={items.length ? `${items.length} fresh designs, just landed.` : "Fresh designs, just landed."} scrollId="arrivals-scroll" show={items.length > 3} />
+      {home === undefined ? <StripSkeleton /> : <Strip id="arrivals-scroll" items={items} device={device} />}
+      <div className="flex justify-center">
+        <Link to="/new-arrivals" className="sticker-sm sticker-press inline-flex items-center gap-1.5 rounded-full bg-card px-5 py-2 text-sm font-bold">
+          See all new designs <ArrowRightIcon className="size-4" />
+        </Link>
+      </div>
+    </section>
+  );
+}
+
+/** Every new design in a grid, for /new-arrivals. */
+export function NewArrivalsGrid() {
+  const home = useHome();
+  const device = useMyDevice();
+  if (home === undefined) return <StripSkeleton />;
+  const items = home ? ids(home.rows.arrivals || [], home.byId) : [];
+  if (!items.length) {
+    return (
+      <div className="py-12 text-center">
+        <p className="text-muted-foreground">Nothing new this week. The next designs are on their way.</p>
+        <Link to="/products" className="sticker-sm sticker-press mt-4 inline-flex rounded-full bg-card px-5 py-2 text-sm font-bold">Browse all designs</Link>
+      </div>
+    );
+  }
+  return (
+    <div className="grid grid-cols-2 gap-3 md:grid-cols-3 md:gap-4 lg:grid-cols-4">
+      {items.map((p) => <HomeProductCard key={p._id} p={p} device={device} fill />)}
+    </div>
   );
 }
 

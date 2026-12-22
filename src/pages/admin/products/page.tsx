@@ -321,8 +321,9 @@ function AdminProductsPageInner() {
   // Inventory sorting state
   const [inventorySortOrder, setInventorySortOrder] = useUrlState<"asc" | "desc">("invSort", "desc");
   const [sortColumnRaw, setSortColumnRaw] = useUrlState<string>("sortBy", "");
-  const activeSortColumn = (sortColumnRaw || null) as "sku" | "inventory" | null;
-  const setActiveSortColumn = (v: "sku" | "inventory" | null) => setSortColumnRaw(v || "");
+  const [priceSortOrder, setPriceSortOrder] = useUrlState<"asc" | "desc">("priceSort", "desc");
+  const activeSortColumn = (sortColumnRaw || null) as "sku" | "inventory" | "price" | null;
+  const setActiveSortColumn = (v: "sku" | "inventory" | "price" | null) => setSortColumnRaw(v || "");
 
   // Backend sort option (for efficient sorting)
   const [backendSortBy, setBackendSortBy] = useState<"latest" | "oldest" | "title_asc" | "title_desc">("latest");
@@ -651,11 +652,13 @@ function AdminProductsPageInner() {
 
 
   // Handle column sort toggle
-  const handleSortColumn = (column: "sku" | "inventory") => {
+  const handleSortColumn = (column: "sku" | "inventory" | "price") => {
     if (activeSortColumn === column) {
       // Toggle order if same column
       if (column === "sku") {
         setSkuSortOrder(skuSortOrder === "asc" ? "desc" : "asc");
+      } else if (column === "price") {
+        setPriceSortOrder(priceSortOrder === "asc" ? "desc" : "asc");
       } else {
         setInventorySortOrder(inventorySortOrder === "asc" ? "desc" : "asc");
       }
@@ -767,6 +770,11 @@ function AdminProductsPageInner() {
         // Sort by total inventory
         const diff = a.totalInventory - b.totalInventory;
         return inventorySortOrder === "asc" ? diff : -diff;
+      } else if (activeSortColumn === "price") {
+        // The price the row shows. A product without one stays at the end either way.
+        const priceA = a.firstVariant?.price, priceB = b.firstVariant?.price;
+        if (priceA == null || priceB == null) return Number(priceA == null) - Number(priceB == null);
+        return priceSortOrder === "asc" ? priceA - priceB : priceB - priceA;
       } else if (activeSortColumn === "sku") {
         // Sort by SKU numeric value
         const aFirstSku = a.variantSkus[0];
@@ -787,7 +795,7 @@ function AdminProductsPageInner() {
     });
 
     return sorted;
-  }, [products, gadgetTypeNameById, searchQuery, skuLetterFilter, skuSortOrder, gadgetCategoryFilter, skuFilterValue, productNameValue, skuFilterCondition, productNameCondition, statusFilter, imageFilter, activeSortColumn, inventorySortOrder]);
+  }, [products, gadgetTypeNameById, searchQuery, skuLetterFilter, skuSortOrder, gadgetCategoryFilter, skuFilterValue, productNameValue, skuFilterCondition, productNameCondition, statusFilter, imageFilter, activeSortColumn, inventorySortOrder, priceSortOrder]);
 
   // Reset to page 1 whenever filters change
   // Back to page 1 when a filter changes — but not on arrival: the page in the
@@ -1236,7 +1244,26 @@ function AdminProductsPageInner() {
                         )}
                       </button>
                     </th>
-                    <th className="border-b border-slate-200 dark:border-slate-800 px-3 py-2.5 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400 w-28">Price</th>
+                    <th className="border-b border-slate-200 dark:border-slate-800 px-3 py-2.5 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400 w-28">
+                      <button
+                        onClick={() => handleSortColumn("price")}
+                        className="flex items-center gap-1 hover:text-foreground transition-colors"
+                      >
+                        <span>Price</span>
+                        {activeSortColumn === "price" ? (
+                          priceSortOrder === "asc" ? (
+                            <ArrowUpIcon className="size-4" />
+                          ) : (
+                            <ArrowDownIcon className="size-4" />
+                          )
+                        ) : (
+                          <div className="size-4 flex flex-col items-center justify-center opacity-40">
+                            <ChevronUpIcon className="size-3 -mb-1" />
+                            <ChevronDownIcon className="size-3 -mt-1" />
+                          </div>
+                        )}
+                      </button>
+                    </th>
                     <th className="border-b border-slate-200 dark:border-slate-800 px-3 py-2.5 text-left text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400 w-24">
                       <button
                         onClick={() => handleSortColumn("inventory")}

@@ -37,6 +37,7 @@ const GuideArticlePage = lazyWithReload(() => import("./pages/guides/article.tsx
 const HowToApplyPage = lazyWithReload(() => import("./pages/how-to-apply/page.tsx"), "./pages/how-to-apply/page.tsx");
 const ReviewsPage = lazyWithReload(() => import("./pages/reviews/page.tsx"), "./pages/reviews/page.tsx");
 const RealPhotosPage = lazyWithReload(() => import("./pages/real-photos/page.tsx"), "./pages/real-photos/page.tsx");
+const NewArrivalsPage = lazyWithReload(() => import("./pages/new-arrivals/page.tsx"), "./pages/new-arrivals/page.tsx");
 const ClearancePage = lazyWithReload(() => import("./pages/clearance/page.tsx"), "./pages/clearance/page.tsx");
 const DevicesPage = lazyWithReload(() => import("./pages/devices/page.tsx"), "./pages/devices/page.tsx");
 const PaymentCallback = lazyWithReload(() => import("./pages/payment/callback.tsx"), "./pages/payment/callback.tsx");
@@ -248,6 +249,7 @@ export default function App() {
             <Route path="/orders/:orderId" element={<Suspense fallback={<PageSkeleton />}><OrderDetailPage /></Suspense>} />
             <Route path="/devices" element={<Suspense fallback={<PageSkeleton />}><DevicesPage /></Suspense>} />
             <Route path="/real-photos" element={<Suspense fallback={<PageSkeleton />}><RealPhotosPage /></Suspense>} />
+            <Route path="/new-arrivals" element={<Suspense fallback={<PageSkeleton />}><NewArrivalsPage /></Suspense>} />
             <Route path="/clearance" element={<Suspense fallback={<PageSkeleton />}><ClearancePage /></Suspense>} />
             <Route path="/guides" element={<Suspense fallback={<PageSkeleton />}><GuidesHubPage /></Suspense>} />
             <Route path="/guides/:slug" element={<Suspense fallback={<PageSkeleton />}><GuideArticlePage /></Suspense>} />

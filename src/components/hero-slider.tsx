@@ -145,7 +145,8 @@ export function HeroSlider() {
                   : localCopyOf(layout.src) !== layout.src
                     ? { src: localCopyOf(layout.src) }
                     : responsiveImg(layout.src, [480, 640, 800, 1200], isMobile ? "90vw" : "600px"))}
-                alt={slide.heading || "Hero slide"}
+                /* The words are drawn into the picture, so what it says goes in altText. */
+                alt={(slide as any).altText || slide.heading || "Skinly skins and accessories"}
                 loading={slide._id === heroSlides[0]._id ? "eager" : "lazy"}
                 fetchpriority={slide._id === heroSlides[0]._id ? "high" : "auto"}
                 decoding={slide._id === heroSlides[0]._id ? "sync" : "async"}

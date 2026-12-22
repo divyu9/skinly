@@ -1021,6 +1021,19 @@ function staticPages(hub, home = null, stats = null, guides = GUIDES) {
         `<p><a href="${SITE}/products">Shop all skins</a></p>`,
     },
     {
+      // The designs of the last weeks (src/pages/new-arrivals/page.tsx).
+      route: "/new-arrivals",
+      title: "New Arrivals: Latest Phone Skin Designs | GoSkinly",
+      description:
+        "The newest GoSkinly phone skins: fresh Matte and 3D textured designs, cut for your exact phone model. See what just landed.",
+      canonical: `${SITE}/new-arrivals`,
+      priority: "0.7",
+      body:
+        `<h1>New arrivals</h1>` +
+        `<p>The latest skin designs, each cut for your exact phone model.</p>` +
+        `<p><a href="${SITE}/products">Shop all skins</a></p>`,
+    },
+    {
       // The install guide (src/pages/how-to-apply/page.tsx), with the steps
       // and the YouTube walkthrough as structured data.
       route: "/how-to-apply",
@@ -2211,6 +2224,30 @@ function homeRows(active, variantsByProduct, seoInfo, themes, rankings) {
   const bestsellers = mix(onePerDesign([...ranked, ...tagged, ...newest.slice(0, 40)]), 16);
   const newDrops = mix(onePerDesign(newest.filter((p) => !bestsellers.slice(0, 6).includes(p))), 16);
 
+  /*
+   * New arrivals (owner, 22 Dec 2026): every skin design listed in the last
+   * ARRIVAL_DAYS days, newest first, one card each: the iPhone listing, whose
+   * photo the owner wants shown (its page sends other brands to their own
+   * listing), else the one that fits every phone. 3D and Matte take turns. Fewer than 4 and the section is hidden.
+   */
+  const ARRIVAL_DAYS = 45;
+  const since = Date.now() - ARRIVAL_DAYS * 864e5;
+  const born = (p) => Number(p._creationTime || p.createdAt || 0);
+  const fresh = new Map();
+  const lead = (p) => (p.listingKind === "Apple iPhone" ? 0 : generic(p) ? 1 : 2);
+  for (const p of newest) {
+    if (born(p) < since) continue;
+    const k = designCode(p, variantsByProduct.get(p._id));
+    if (!k) continue;
+    const cur = fresh.get(k);
+    if (!cur || lead(p) < lead(cur)) fresh.set(k, p);
+  }
+  const byFinish = new Map();
+  for (const p of fresh.values()) byFinish.set(p.finishType, [...(byFinish.get(p.finishType) || []), p]);
+  const arrivals = [...byFinish.values()]
+    .flatMap((list) => list.map((p, i) => ({ p, at: (i + 0.5) / list.length })))
+    .sort((a, b) => a.at - b.at).slice(0, 48).map((x) => x.p);
+
   const themeSlugs = new Set(themes.map((t) => t.slug));
   const vibes = [];
   for (const [slug, name] of VIBES) {
@@ -2245,7 +2282,7 @@ function homeRows(active, variantsByProduct, seoInfo, themes, rankings) {
       ids: SET_GADGETS.map((g) => f.byGadget.get(g)?._id).filter(Boolean).slice(0, 4),
     }));
 
-  return { bestsellers: bestsellers.map((p) => p._id), newDrops: newDrops.map((p) => p._id), vibes, sets };
+  return { bestsellers: bestsellers.map((p) => p._id), newDrops: newDrops.map((p) => p._id), arrivals: arrivals.length >= 4 ? arrivals.map((p) => p._id) : [], vibes, sets };
 }
 
 async function writeCatalogue(active, variantsByProduct, logos = {}, themes = [], homeTags = [], rows = null) {
@@ -2299,7 +2336,7 @@ async function writeCatalogue(active, variantsByProduct, logos = {}, themes = []
   const wanted = new Set(homeTags);
   const perTag = new Map();
   // Everything the homepage rows name, whether or not it carries a row's tag.
-  const rowIds = new Set(rows ? [...rows.bestsellers, ...rows.newDrops, ...rows.vibes.flatMap((v) => v.ids), ...rows.sets.flatMap((x) => x.ids)] : []);
+  const rowIds = new Set(rows ? [...rows.bestsellers, ...rows.newDrops, ...rows.arrivals, ...rows.vibes.flatMap((v) => v.ids), ...rows.sets.flatMap((x) => x.ids)] : []);
   const homeProducts = products.filter((p) => {
     // The first N of a row are always within the first N of each of their
     // tags, so a cap above any row's size (maxProducts + 4 spare) loses nothing.
