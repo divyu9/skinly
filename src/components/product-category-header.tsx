@@ -59,9 +59,13 @@ export function ProductCategoryHeader({
    * drifting apart every time someone updates one of them.
    */
   const categoryImages = useQuery(api.homepage.getActiveCategoryDisplaySettings);
-  const imageFor = (id: string): string | undefined =>
-    (categoryImages as Array<{ categoryName?: string; imageUrl?: string }> | undefined)
-      ?.find((c) => c.categoryName === id)?.imageUrl || undefined;
+  const imageFor = (id: string): string | undefined => {
+    // The homepage cards carry their own words, which a small circle cuts up:
+    // iconUrl is a square crop of the product alone.
+    const c = (categoryImages as Array<{ categoryName?: string; imageUrl?: string; iconUrl?: string }> | undefined)
+      ?.find((x) => x.categoryName === id);
+    return c?.iconUrl || c?.imageUrl || undefined;
+  };
   const gadgetTypes = useQuery(api.gadgetTypes.listAllActive, {});
   // Counts behind each chip, so we never offer a filter with nothing behind it.
   const facets = useQuery(api.products.getFilterFacets, { productCategory });
