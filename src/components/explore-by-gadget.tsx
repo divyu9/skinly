@@ -71,7 +71,11 @@ export function ExploreByGadget({ sectionId, config }: ExploreByGadgetProps) {
             WebkitOverflowScrolling: 'touch',
           }}
         >
-          {cards.map((card) => (
+          {cards.map((card) => {
+            // A poster carries its own words and arrow, so nothing is laid over
+            // it; the name stays for screen readers and search engines.
+            const poster = (card as { posterUrl?: string }).posterUrl;
+            return (
             <Link
               key={card._id}
               to={card.linkUrl}
@@ -86,13 +90,14 @@ export function ExploreByGadget({ sectionId, config }: ExploreByGadgetProps) {
               {/* Background Image */}
               <img
                 // sizes is the card's own width (config), not 80vw: a 280px card took the 640px copy.
-                {...responsiveImg(card.imageUrl, [320, 480, 560, 640, 900], `(min-width: 768px) ${desktopWidth}, ${mobileWidth}`)}
-                alt={card.title}
+                {...responsiveImg(poster || card.imageUrl, [320, 480, 560, 640, 900], `(min-width: 768px) ${desktopWidth}, ${mobileWidth}`)}
+                alt={poster ? `${card.title} skins` : card.title}
                 loading="lazy"
                 decoding="async"
                 className="absolute inset-0 w-full h-full object-cover object-center transition-transform duration-300 group-hover:scale-110"
               />
 
+              {poster ? <h3 className="sr-only">{card.title}</h3> : <>
               {/* Gradient Overlay */}
               <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
 
@@ -119,8 +124,10 @@ export function ExploreByGadget({ sectionId, config }: ExploreByGadgetProps) {
                   </svg>
                 </div>
               </div>
+              </>}
             </Link>
-          ))}
+            );
+          })}
         </div>
       </div>
     </section>
