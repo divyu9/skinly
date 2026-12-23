@@ -95,10 +95,14 @@ function findSlot(gray: Buffer, w: number, h: number) {
 }
 
 /**
- * Shadowfax's AWB number ("AWB: 3599…", the line under the AWB barcode) is too
- * small for their pickup staff: printed 45% larger (owner, 19 Dec 2026), or as
- * much as fits before the next thing printed below it or the label's edge.
+ * Shadowfax's AWB barcode, and the number under it ("AWB: SF4768…"), are too
+ * small for their pickup staff. The number went up 45% on 19 Dec 2026; the
+ * owner had meant the barcode too: 50% larger, wider and taller (23 Dec 2026).
+ * The bars are drawn again from their measured edges, not stretched, so they
+ * stay solid black. Each grows as much as asked, or as much as fits before the
+ * label's edge (with the white a scanner needs) or the next thing printed below.
  */
+const AWB_BARS_SCALE = 1.5;
 const AWB_SCALE = 1.45;
 async function largerAwb(label: Buffer, w: number, h: number): Promise<Buffer> {
   const sharp = (await import("sharp")).default;
@@ -108,8 +112,10 @@ async function largerAwb(label: Buffer, w: number, h: number): Promise<Buffer> {
   // Lighter than the barcode's test: the letters' soft edges move with them.
   const ink = (x: number, y: number) => gray[y * w + x] < 225;
   const rowInk = (y: number) => { for (let x = x0; x < x1; x++) if (ink(x, y)) return true; return false; };
+  const barTop = bars[0][0];
   let y = bars[0][1] + 1;
   while (y < h && rowInk(y)) y++;             // the barcode's own last rows
+  const barHeight = y - barTop;
   while (y < h && !rowInk(y)) y++;
   const top = y;
   while (y < h && rowInk(y)) y++;
@@ -120,14 +126,57 @@ async function largerAwb(label: Buffer, w: number, h: number): Promise<Buffer> {
   for (let yy = top; yy < y; yy++) for (let x = x0; x < x1; x++) if (ink(x, yy)) { if (x < left) left = x; if (x > right) right = x; }
   const width = right - left + 1;
   let below = y; while (below < h && !rowInk(below)) below++;
-  const scale = Math.min(AWB_SCALE, (x1 - left) / width, (below - top - Math.round(h * 0.01)) / height);
-  if (scale <= 1.05) return label;
-  const big = await sharp(label).extract({ left, top, width, height })
+  const gap = top - (barTop + barHeight);
+  const limit = below - Math.round(h * 0.01);
+
+  // The bars as [start, end) columns; the same at a quarter, half and three quarters down, or they are left alone.
+  const readBars = (yy: number) => {
+    const out: Array<[number, number]> = [];
+    for (let x = x0; x < w; x++) {
+      if (gray[yy * w + x] >= 128) continue;
+      const s = x; while (x < w && gray[yy * w + x] < 128) x++;
+      out.push([s, x]);
+    }
+    return out;
+  };
+  const [q, runs, t] = [0.25, 0.5, 0.75].map((f) => readBars(barTop + Math.floor(barHeight * f)));
+  const same = runs.length >= 20 && [q, t].every((o) => o.length === runs.length && o.every((r, i) => Math.abs(r[0] - runs[i][0]) <= 1 && Math.abs(r[1] - runs[i][1]) <= 1));
+  let barsWide = 1, barsTall = 1, shift = 0;
+  if (same) {
+    const bx = runs[0][0], bw = runs[runs.length - 1][1] - bx;
+    barsTall = Math.min(AWB_BARS_SCALE, (limit - barTop - gap - Math.round(height * AWB_SCALE)) / barHeight);
+    // A long address pushes the column right: borrow the white on its left, if the rows are empty there.
+    const edge = w - Math.round(w * 0.025), quiet = Math.round(w * 0.03);
+    const need = Math.ceil(bx + bw * AWB_BARS_SCALE - edge);
+    const colInk = (x: number) => { for (let yy = barTop; yy < barTop + barHeight * Math.max(1, barsTall); yy++) if (ink(x, yy)) return true; return false; };
+    if (need > 0) { let free = 0; while (free < need + quiet && bx - free - 1 >= 0 && !colInk(bx - free - 1)) free++; shift = Math.max(0, Math.min(need, free - quiet)); }
+    barsWide = Math.min(AWB_BARS_SCALE, (edge - bx + shift) / bw);
+    if (barsWide < 1.05) barsWide = 1;
+    if (barsTall < 1.05) barsTall = 1;
+  }
+  const newBarHeight = Math.round(barHeight * barsTall);
+  const textTop = barTop + newBarHeight + gap;
+  const scale = Math.max(1, Math.min(AWB_SCALE, (x1 - left) / width, (limit - textTop) / height));
+  if (scale <= 1.05 && barsWide === 1 && barsTall === 1) return label;
+
+  const text = await sharp(label).extract({ left, top, width, height })
     .resize({ width: Math.round(width * scale), height: Math.round(height * scale), fit: "fill", kernel: "lanczos3" }).png().toBuffer();
-  return sharp(label).composite([
-    { input: { create: { width, height, channels: 3, background: "#ffffff" } }, left, top },
-    { input: big, left, top },
-  ]).png().toBuffer();
+  const white = (l: number, tp: number, wd: number, ht: number) => ({ input: { create: { width: wd, height: ht, channels: 3 as const, background: "#ffffff" } }, left: l, top: tp });
+  const layers: any[] = [white(left, top, width, height)];
+  if (barsWide > 1 || barsTall > 1) {
+    const bx = runs[0][0], bw = runs[runs.length - 1][1] - bx, nw = Math.round(bw * barsWide);
+    const row = Buffer.alloc(nw, 255);
+    // Code 128: 11 modules a character and 13 for the stop, 3 bars a character and 4 in the stop.
+    // Edges go on whole modules, so the source's rounding is not enlarged too.
+    const modules = Math.round((runs.length * 2 - 8) / 6) * 11 + 13, unit = bw / modules;
+    const onGrid = (runs.length * 2 - 8) % 6 === 0 && runs.every(([s, e]) => [s, e].every((v) => Math.abs((v - bx) / unit - Math.round((v - bx) / unit)) < 0.4));
+    const at = (v: number) => Math.round((onGrid ? Math.round((v - bx) / unit) * unit : v - bx) * barsWide);
+    for (const [s, e] of runs) row.fill(0, at(s), at(e));
+    layers.push(white(bx, barTop, bw, barHeight));
+    layers.push({ input: Buffer.concat(Array.from({ length: newBarHeight }, () => row)), raw: { width: nw, height: newBarHeight, channels: 1 }, left: bx - shift, top: barTop });
+  }
+  layers.push({ input: text, left, top: textTop });
+  return sharp(label).composite(layers).png().toBuffer();
 }
 
 export async function brandShipmozoLabel(dataUrl: string, courierName: string): Promise<string> {
