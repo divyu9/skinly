@@ -51,6 +51,18 @@ function ledgerTrigger(collection: "rollInventory" | "cutoutInventory") {
       at: Date.now(),
     });
     /*
+     * A finished design restocked on any page goes back on sale with the next
+     * Meesho sheet (compareStock). Only the Meesho page used to say so: L-219,
+     * set to 10 on the stock page, stayed at 0 there (owner, 25 Dec 2026). A
+     * cancelled order giving its piece back is not a restock. Changes no
+     * amount, so this trigger returns at once when the write calls it again.
+     */
+    const enough = (n: number) => (kind === "cutout" ? n >= 1 : n > 0.2);
+    if (after && !move && enough(a) && !enough(b) && Number(after.meeshoBackAt || 0) === Number(before?.meeshoBackAt || 0)) {
+      try { await change.after.ref.update({ meeshoBackAt: Date.now() }); }
+      catch (e: any) { console.error("[stock] back on Meesho not marked", context.params.id, e?.message || e); }
+    }
+    /*
      * Recount the listings this stock backs, whatever changed it. A roll edited
      * on the admin Rolls page (1 m to 0.4 m) left its MacBook and camera
      * variants "in stock" until an order or a manual sync happened to come by

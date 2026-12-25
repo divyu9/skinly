@@ -24,8 +24,8 @@ const WHY: Array<[Why, (n: number) => string]> = [
   ["added", (n) => `returned ${n === 1 ? "piece" : "pieces"} added`],
   ["removed", (n) => `sold or removed ${n === 1 ? "piece" : "pieces"} taken off`],
   ["zeroed", (n) => `${n === 1 ? "listing" : "listings"} of finished designs lowered`],
-  ["refilled", (n) => `${n === 1 ? "phone" : "phones"} raised, so one order doesn't take ${n === 1 ? "it" : "them"} off sale`],
-  ["lowered", (n) => `${n === 1 ? "phone" : "phones"} down to 1, because only a few skins of the design are left`],
+  ["refilled", (n) => `${n === 1 ? "phone" : "phones"} raised to match the skins left`],
+  ["lowered", (n) => `${n === 1 ? "phone" : "phones"} lowered to match the skins left`],
   ["restocked", (n) => `${n === 1 ? "listing" : "listings"} of restocked designs set`],
 ];
 

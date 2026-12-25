@@ -327,14 +327,14 @@ export type Plan = {
 };
 
 /**
- * What every phone of a design shows on Meesho. A phone that sells its only
- * piece goes to 0 and off sale until the next sheet, and the next order often
- * comes for that same phone (owner, 19 Dec 2026), so each shows `each` (2).
- * Once no more than that many skins are left to cut, every phone comes down to
- * 1: one phone's orders alone can then never ask for more than there is.
+ * What every phone of a design shows on Meesho, by how many skins can still be
+ * cut (owner, 25 Dec 2026): the same phone gets repeat orders, and one that
+ * sells out is off sale until the next sheet. A count above its step comes
+ * down (`low`), or a design falling from 20 skins to 4 would still show 50.
  */
 export type Level = { each: number; low: boolean };
-export const levelFor = (skinsLeft: number, each: number): Level => (skinsLeft > each ? { each, low: false } : { each: 1, low: true });
+export const STEPS: Array<[from: number, each: number]> = [[20, 50], [5, 5], [4, 3], [3, 2], [0, 1]];
+export const levelFor = (skinsLeft: number): Level => ({ each: STEPS.find(([from]) => skinsLeft >= from)![1], low: true });
 
 /**
  * What to write in "YOUR STOCK COUNT" (it replaces Meesho's number, so it is
@@ -343,7 +343,7 @@ export const levelFor = (skinsLeft: number, each: number): Level => (skinsLeft >
  *   one sold on Clearance        current − 1
  *   a finished design            0, plus any ready pieces of that exact SKU
  *   a restocked design           the number typed, plus its ready pieces
- *   any phone of a design on sale (`refill`): up to its `level`; down to 1 (plus ready pieces) when few skins are left
+ *   any phone of a design on sale (`refill`): its `level`, plus ready pieces when it comes down to it
  */
 export function planSheet(sheet: Sheet, pieces: SheetPiece[], zero: string[], set: Array<{ code: string; qty: number }>, refill: Set<string> = new Set(), level: (design: string) => Level = () => ({ each: 1, low: false })): Plan {
   const exact = new Map<string, SheetRow>(), loose = new Map<string, SheetRow>();
