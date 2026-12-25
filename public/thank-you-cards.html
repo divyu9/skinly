@@ -72,13 +72,41 @@ button:disabled{opacity:.5;cursor:default}
 .d3 .low .qr{left:5.5mm;top:5mm;width:22mm}.four .d3 .low .qr{top:6mm;width:30mm}
 .d3 .steps{position:absolute!important;left:30.5mm;top:4.6mm;font-size:3.2mm;line-height:1.26;font-weight:600;width:38mm}.four .d3 .steps{left:39mm;top:8mm;font-size:3.8mm;width:52mm}
 .d3 .steps b{display:block;font:400 4.4mm/1.25 Anton;letter-spacing:.1mm}.d3 .steps p+p{margin-top:1.5mm}
+/* 4 and 5: on white paper, colour only in thin lines and letters. Little ink, and no large area for an inkjet to leave lines in (owner, 25 Dec 2026). Letters are pure black: the printer then uses its black ink alone. */
+.d4,.d5{background:#fff;color:#000}.d4{border:.3mm solid #000}.d4 .qr,.d5 .qr{padding:0;border-radius:0}
+.d4 .lg,.d5 .lg{height:9mm}
+.d4 .foot,.d5 .foot{position:absolute!important;left:6mm;right:6mm;bottom:5mm;display:flex;gap:3.5mm;align-items:center;font-size:3.35mm;line-height:1.32}
+.d4 .foot .qr,.d5 .foot .qr{width:19mm;flex:none}.d4 .foot b.u,.d5 .foot b.u{color:var(--ink)}
+.four .d4 .foot,.four .d5 .foot{font-size:4mm;bottom:7mm}.four .d4 .foot .qr,.four .d5 .foot .qr{width:24mm}
+/* 4: gallery */
+.d4 .art{border:.7mm solid #000;background:#fff}.d4 .art i{inset:1.8mm;background:center/cover no-repeat}
+.d4 .wire{overflow:visible}
+.d4 .lg{left:49.5mm;top:6mm}.d4 .hi{left:51mm;top:18.5mm;font-size:3.1mm;font-weight:600}
+.d4 .nm{left:50.6mm;top:21.5mm;font:400 15mm/1.1 'Instrument Serif';letter-spacing:-.3mm;color:var(--ink)}
+.d4 .ttl{left:51mm;top:40mm;width:42mm;font-size:3.35mm;line-height:1.35}.d4 .ttl em{font:italic 400 5.2mm/1.1 'Instrument Serif';display:block;margin-bottom:.8mm}
+.d4 .sold{left:51mm;top:56.5mm;font-size:2.9mm;font-weight:700;letter-spacing:.2mm;padding-left:4mm}.d4 .sold i{left:0;top:.6mm;width:2.6mm;height:2.6mm;border-radius:50%;background:#e0261b}
+.d4 .foot{border-top:.25mm solid #000;padding-top:3mm}
+.four .d4 .lg{left:auto;right:5mm;top:6mm}.four .d4 .hi{left:6mm;top:77mm;font-size:3.6mm}.four .d4 .nm{left:5.6mm;top:80.5mm}.four .d4 .ttl{left:52mm;top:77mm;font-size:3.7mm}.four .d4 .ttl em{font-size:5.2mm}.four .d4 .sold{left:52mm;top:94.5mm;font-size:3.2mm}
+/* 5: bill, on paper with a light tint of the skin's colour */
+.d5 .tint{left:0;right:0;top:2.95mm;bottom:2.95mm;background:var(--paper)}
+.d5 .qr{outline:1.2mm solid #fff}.d5 .ph{background:#fff;border:.25mm solid var(--ink)}.d5 .ph i{inset:1mm;background:center/cover no-repeat}
+.d5{border-radius:0}.d5 .zig{left:0;width:100%;height:3mm}
+.d5 .side{top:2.4mm;bottom:2.4mm;border-left:.3mm solid var(--ink)}
+.d5 .lg{left:5.4mm;top:6.5mm}.d5 .hd{right:6mm;top:9mm;font-size:3mm;font-weight:700;letter-spacing:.5mm;color:var(--ink)}
+.d5 .hi{left:6mm;top:17.5mm;font-size:3.3mm;font-weight:600}
+.d5 .nm{left:5.6mm;top:20.5mm;font:italic 400 14mm/1.1 'Instrument Serif';letter-spacing:-.3mm;color:var(--ink)}
+.d5 .rows{position:absolute!important;left:6mm;right:6mm;top:36.5mm;font-size:3.6mm;font-weight:500}
+.d5 .rows p{display:flex;gap:1.5mm;align-items:baseline;line-height:5.4mm}.d5 .rows u{flex:1;border-bottom:.3mm dotted #000}
+.d5 .rows .sum{background:var(--bg);margin:1.2mm -2mm 0;padding:.9mm 2mm;border-radius:1mm;justify-content:space-between;font:400 6mm/1.15 'Instrument Serif'}
+.d5 .foot{right:27mm;bottom:5.5mm;font-size:3.2mm}
+.four .d5 .hi{top:21mm;font-size:3.8mm}.four .d5 .nm{top:23.5mm;font-size:19mm}.four .d5 .rows{top:48mm;font-size:4.2mm}.four .d5 .rows p{line-height:7.4mm}.four .d5 .rows .sum{font-size:7.4mm;line-height:1.15;margin-top:2.4mm;padding:1.8mm 2mm}.four .d5 .foot{right:36mm;font-size:3.7mm}.d5 .foot .t{min-width:0}
 @media print{#label-print-frame{display:none}body{background:#fff}.bar,.off{display:none!important}#sheets{padding:0;display:block}.sheet{box-shadow:none;break-after:page;break-inside:avoid}.sheet:last-child{break-after:auto}}
 </style>
 </head>
 <body>
 <header class="bar">
   <h1 id="count">Thank-you cards</h1>
-  <fieldset class="set" data-key="design"><legend>Design</legend><button value="1">Colour</button><button value="2">Postcard</button><button value="3">VIP pass</button></fieldset>
+  <fieldset class="set" data-key="design"><legend>Design</legend><button value="1">Colour</button><button value="2">Postcard</button><button value="3">VIP pass</button><button value="4">Gallery</button><button value="5">Bill</button></fieldset>
   <fieldset class="set" data-key="per"><legend>On one A4</legend><button value="6">6 cards</button><button value="4">4 cards</button></fieldset>
   <fieldset class="set" data-key="lang"><legend>Language</legend><button value="en">English</button><button value="hi">Hinglish</button></fieldset>
   <button id="print" disabled>Print cards</button>
@@ -90,7 +118,7 @@ button:disabled{opacity:.5;cursor:default}
 const $ = (s, at = document) => at.querySelector(s);
 const read = () => { try { return JSON.parse(localStorage.getItem("orderCards")) || {}; } catch { return {}; } };
 const saved = read();
-const look = { design: ["1", "2", "3"].includes(saved.design) ? saved.design : "1", per: saved.per === "4" ? "4" : "6", lang: saved.lang === "hi" ? "hi" : "en" };
+const look = { design: ["1", "2", "3", "4", "5"].includes(saved.design) ? saved.design : "1", per: saved.per === "4" ? "4" : "6", lang: saved.lang === "hi" ? "hi" : "en" };
 
 /* ---- the orders ---- */
 let given = null;
@@ -170,12 +198,16 @@ const words = (c, hi) => {
     thanks: "Shukriya,", dear: "Namaste", pass: "YE PASS HAI", taste: "Taste ekdum ek number.",
     big: c.skin ? `Aapka ${dev} ab overdressed hai.` : "Chhota sa box, bada wala thank you.",
     letter: c.skin ? "Itne saare options the, aapne hume chuna. Dil se shukriya. Ab bas skin lagao, aur jab koi poochhe “kahan se li?”, toh hamara naam le dena." : "Itne saare options the, aapne hume chuna. Dil se shukriya. Jab koi poochhe “kahan se liya?”, toh hamara naam le dena.",
+    hung: "Aapki pasand ko salaam,", art: c.skin ? `${dev[0].toUpperCase() + dev.slice(1)}, ab overdressed` : "Ek achhi pasand", sold: "BIK GAYA",
+    bill: "THANK-YOU BILL", to: "Pyaar se, inke naam", rows: [["1 × kamaal ki pasand", "anmol"], [c.skin ? `1 × ${dev} ka makeover` : "1 × dil se packing", "shaamil"], ["Dher saari taareefein", "muft"]], sum: ["Total", "Ek bada sa shukriya"],
     scan: c.skin ? ["Lagana kaise hai?", "Scan karo."] : ["Aur designs?", "Scan karo."], step1: c.skin ? ["SKIN LAGAO", "Tareeka scan karo"] : ["AUR DEKHO", "Naye designs, scan karo"],
     step2: "PHOTO KHEENCHO", review: money ? ["Photo review do,", `${money} tak cashback.`] : ["Pasand aaya?", "Review zaroor dena."], long: money ? `Photo review par ${money} tak wallet cashback` : "Pasand aaya toh review zaroor dena",
   } : {
     thanks: "Thank you,", dear: "Dear", pass: "THIS PASS BELONGS TO", taste: "Certified excellent taste.",
     big: c.skin ? `Your ${dev} is now officially overdressed.` : "Small box. Very big thank you.",
     letter: c.skin ? "Of all the skins on the internet, you picked ours. That made our day. Now stick it on, and when someone asks where you got it, you know what to say." : "Of all the shops on the internet, you picked ours. That made our day. When someone asks where you got it, you know what to say.",
+    hung: "Thanks for the good taste,", art: c.skin ? `${dev[0].toUpperCase() + dev.slice(1)}, Overdressed` : "A Very Good Choice", sold: "SOLD",
+    bill: "THANK-YOU BILL", to: "Billed with love to", rows: [["1 × excellent taste", "priceless"], [c.skin ? `1 × ${dev} makeover` : "1 × careful packing", "included"], ["Compliments from strangers", "on the house"]], sum: ["Total", "One big thank you"],
     scan: c.skin ? ["How to apply?", "Scan this."] : ["More designs?", "Scan this."], step1: c.skin ? ["STICK IT ON", "Scan to see how"] : ["SEE MORE", "Scan for new designs"],
     step2: "SHOW IT OFF", review: money ? ["Photo review?", `Up to ${money} cashback.`] : ["Love it?", "Leave us a review."], long: money ? `Up to ${money} wallet cashback for a photo review` : "Love it? Leave us a review",
   };
@@ -211,6 +243,26 @@ function draw(c) {
     const say = el(""); say.append(el("", hi && c.skin ? "Lagana kaise hai? Scan" : t.scan.join(" "), "b"), document.createElement("br"), t.long, document.createElement("br"), el("u", "goskinly.com", "b"));
     const mark = document.createElement("template"); mark.innerHTML = MARK;
     card.append(top, bot, st, mark.content, pic("/logo.webp", "lg"), el("hi", t.dear), nm, el("say", t.letter), box("foot flow", qr(), say));
+  } else if (look.design === "4" || look.design === "5") {
+    const lines = el("t"); lines.append(el("", t.scan.join(" "), "b"), document.createElement("br"), t.review.join(" "), document.createElement("br"), el("u", "goskinly.com", "b"));
+    const foot = box("foot flow", qr(), lines), lg = pic("/logo.webp", "lg");
+    if (look.design === "4") {
+      // Hung on a nail: the picture straight, its frame a thin line.
+      const maxH = four ? 55 : 45, maxW = four ? 74 : 38, H = Math.min(maxH, maxW / c.ratio), w = H * c.ratio + 5, h = H + 5;
+      const midX = four ? 48.5 : 26.5, top = four ? 14 + (55 - H) / 2 : 13 + (45 - H) / 2;
+      const art = box("art", el("", null, "i")); art.style.cssText = `left:${midX - w / 2}mm;top:${top}mm;width:${w}mm;height:${h}mm`; art.firstChild.style.backgroundImage = `url(${c.src})`;
+      const wire = document.createElement("template"); wire.innerHTML = `<svg class="wire" style="left:${midX - w / 2}mm;top:${top - 7}mm;width:${w}mm;height:7mm" viewBox="0 0 ${w} 7" fill="none" stroke="#000" stroke-width=".3" aria-hidden="true"><path d="M${w * 0.2} 7L${w / 2} .8L${w * 0.8} 7"/><circle cx="${w / 2}" cy=".8" r=".8" fill="#000" stroke="none"/></svg>`;
+      const ttl = el("ttl flow"); ttl.style.position = "absolute"; ttl.append(el("", t.art, "em"), c.skin ? `Vinyl on ${c.device}, ${new Date().getFullYear()}` : `goskinly.com, ${new Date().getFullYear()}`, document.createElement("br"), "Private collection");
+      const sold = el("sold"); sold.append(el("", null, "i"), t.sold);
+      card.append(wire.content, art, lg, el("hi", t.hung), nm, ttl, sold, foot);
+    } else {
+      const zig = (flip) => { const m = document.createElement("template"), n = 24; let d = "M0 3"; for (let i = 0; i < n; i++) d += `L${(i + 0.5) * (97 / n)} .3L${(i + 1) * (97 / n)} 3`; m.innerHTML = `<svg class="zig" style="${flip ? "bottom:0;transform:scaleY(-1)" : "top:0"}" viewBox="0 0 97 3" preserveAspectRatio="none" aria-hidden="true"><path d="${d}L97 3.1L0 3.1Z" fill="${c.tone.paper}"/><path d="${d}" fill="none" stroke="${c.tone.ink}" stroke-width=".32"/></svg>`; return m.content; };
+      const l = el("side"), rr = el("side"); l.style.left = 0; rr.style.right = 0;
+      const rows = el("rows flow"); rows.append(...t.rows.map(([a, b]) => { const p = el("", null, "p"); p.append(el("", a, "span"), el("", null, "u"), el("", b, "span")); return p; }));
+      const sum = el("sum", null, "p"); sum.append(el("", t.sum[0], "span"), el("", t.sum[1], "span")); rows.append(sum);
+      const ph = box("ph", el("", null, "i")), H = Math.min(four ? 34 : 18, (four ? 26 : 17.5) / c.ratio); ph.style.cssText = `right:6mm;bottom:${four ? 7 : 5.5}mm;width:${H * c.ratio + 2.5}mm;height:${H + 2.5}mm`; ph.firstChild.style.backgroundImage = `url(${c.src})`;
+      card.append(el("tint"), zig(false), zig(true), l, rr, lg, el("hd", t.bill), el("hi", t.to), nm, rows, foot, ph);
+    }
   } else {
     const h1 = el("hole"), h2 = el("hole"); h1.style.left = "-3mm"; h2.style.right = "-3mm";
     const step = (n, a, b) => { const p = el("", null, "p"); p.append(el("", `${n}. ${a}`, "b"), b); return p; };
@@ -221,7 +273,7 @@ function draw(c) {
   return box("cell", card, off);
 }
 /** The widest a name may be, in mm: 6 and 4 a page alike. */
-const ROOM = { 1: 53, 2: 60, 3: 86 };
+const ROOM = { 1: 53, 2: 60, 3: 86, 4: 41, 5: 84 };
 function show() {
   document.querySelectorAll(".set").forEach((f) => f.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(look[f.dataset.key] === b.value))));
   const per = Number(look.per), at = $("#sheets"); at.replaceChildren();
