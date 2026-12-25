@@ -3,7 +3,7 @@ import { getFunctions, httpsCallable } from "firebase/functions";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button.tsx";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card.tsx";
-import { amazonLabelsPdf, savedLabelFormat } from "./amazon-labels.ts";
+import { makeLabelsPdf, savedLabelFormat } from "./label-sheets.ts";
 import { PrinterIcon, RefreshCwIcon, TruckIcon } from "lucide-react";
 
 /**
@@ -30,10 +30,8 @@ export function ShipmozoPanel({ order }: { order: any }) {
         // Amazon takes only its own label: the same PDF as the orders list's Print labels.
         // Never the PNG in Shipmozo's own layout: Amazon refuses it.
         if (!r.label.startsWith("data:application/pdf")) throw new Error("This is not Amazon's own label. Print it from the Shipmozo panel.");
-        const { PDFDocument } = await import("pdf-lib");
-        const pdf = await PDFDocument.load(r.label, { ignoreEncryption: true });
-        const made = await amazonLabelsPdf([{ orderNumber: String(order.orderNumber || ""), pdf, a4Corner: true }], savedLabelFormat());
-        if (made.errors.length) throw new Error(made.errors[0].error);
+        const made = await makeLabelsPdf([{ orderNumber: String(order.orderNumber || ""), pdfBase64: r.label.slice(r.label.indexOf(",") + 1), asIs: true, a4Corner: true }], savedLabelFormat());
+        if (!made.blob) throw new Error(made.errors[0]?.error || "Could not read Amazon's label");
         const url = URL.createObjectURL(made.blob);
         w.location.href = url;
         setTimeout(() => URL.revokeObjectURL(url), 5 * 60_000);

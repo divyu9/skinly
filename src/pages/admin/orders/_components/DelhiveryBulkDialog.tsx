@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getFunctions, httpsCallable } from "firebase/functions";
 import { toast } from "sonner";
-import { CheckCircle2Icon, LoaderIcon, XCircleIcon } from "lucide-react";
+import { CheckCircle2Icon, LoaderIcon, PrinterIcon, XCircleIcon } from "lucide-react";
 import { Button } from "@/components/ui/button.tsx";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog.tsx";
+import { LABEL_FORMATS, makeLabelsPdf, printPdf, saveLabelFormat, savedLabelFormat, type FetchedLabel, type LabelFormat } from "./label-sheets.ts";
 
 /**
  * Compare & ship: every selected order priced three ways (Delhivery Direct,
@@ -17,6 +18,9 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
  * time: Delhivery Direct (createDelhiveryShipment) or RapidShyp
  * (createShipment), which books the courier RapidShyp's own priority rule
  * picks — "cheapest first" in its panel makes that the cheapest shown here.
+ *
+ * Once booked, the labels print from here: on the 4×6 label printer, or four to
+ * an A4 page (owner, 25 Dec 2026).
  */
 
 type Courier = { code: string; name: string; freight: number; mode: string; edd: string | null };
@@ -58,6 +62,7 @@ const costOf = (r: Row) => (r.route === "delhivery" ? dlvCost(r.cmp) : r.route =
 export function DelhiveryBulkDialog({ open, onOpenChange, orders }: { open: boolean; onOpenChange: (o: boolean) => void; orders: any[] }) {
   const [rows, setRows] = useState<Row[]>([]);
   const [phase, setPhase] = useState<"quoting" | "ready" | "booking" | "finished">("quoting");
+  const [printing, setPrinting] = useState<LabelFormat | "">("");
   const cancelled = useRef(false);
   const patch = (id: string, p: Partial<Row>) => setRows((rs) => rs.map((r) => (r.id === id ? { ...r, ...p } : r)));
 
@@ -110,6 +115,22 @@ export function DelhiveryBulkDialog({ open, onOpenChange, orders }: { open: bool
     }
     setPhase("finished");
     toast[ok === toBook.length ? "success" : "error"](`${ok} of ${toBook.length} booked`);
+  };
+
+  const booked = rows.filter((r) => r.state === "done");
+  const print = async (format: LabelFormat) => {
+    setPrinting(format);
+    saveLabelFormat(format);
+    try {
+      const got = await call<{ labels: FetchedLabel[]; errors: Array<{ orderNumber: string; error: string }> }>("bulkFetchLabels", { orderIds: booked.map((r) => r.id) });
+      const made = await makeLabelsPdf(got.labels, format);
+      const failed = [...got.errors, ...made.errors];
+      // A courier can take a minute to make the label of a parcel booked just now.
+      if (failed.length) toast.error(`No label yet: ${failed.map((e) => `${e.orderNumber} (${e.error})`).join(", ")}. Press print again in a minute.`, { duration: 12000 });
+      if (made.blob) printPdf(made.blob);
+    } catch (e: any) {
+      toast.error(e?.message || "Could not get the labels");
+    } finally { setPrinting(""); }
   };
 
   return (
@@ -211,6 +232,17 @@ export function DelhiveryBulkDialog({ open, onOpenChange, orders }: { open: bool
             </tbody>
           </table>
         </div>
+
+        {phase === "finished" && booked.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border-2 border-emerald-600 bg-emerald-50 p-3 text-emerald-950">
+            <p className="mr-auto font-semibold">Print {booked.length === 1 ? "the label" : `${booked.length} labels`}</p>
+            {LABEL_FORMATS.map(([v, name]) => (
+              <Button key={v} type="button" variant={savedLabelFormat() === v ? "default" : "outline"} className={savedLabelFormat() === v ? "" : "bg-background text-foreground"} disabled={!!printing} onClick={() => void print(v)}>
+                {printing === v ? <LoaderIcon className="mr-2 size-4 animate-spin" /> : <PrinterIcon className="mr-2 size-4" />}{name}
+              </Button>
+            ))}
+          </div>
+        )}
 
         <DialogFooter className="items-center gap-3 sm:justify-between">
           <p className="text-sm text-muted-foreground">

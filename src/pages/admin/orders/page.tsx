@@ -27,8 +27,7 @@ import { Calendar } from "@/components/ui/calendar.tsx";
 import { toast } from "sonner";
 import { useState, useMemo, useEffect } from "react";
 import type { Id } from "@/lib/firebase-api";
-import { amazonLabelsPdf } from "./_components/amazon-labels.ts";
-import { PDFDocument } from "pdf-lib";
+import { LABEL_FORMATS, downloadPdf, makeLabelsPdf, saveLabelFormat, savedLabelFormat, type LabelFormat } from "./_components/label-sheets.ts";
 import { ManualOrderDialog } from "./manual-order-dialog.tsx";
 import { buildPackList, packListText as packListTextOf } from "@/lib/pack-list";
 import { DelhiveryBulkDialog } from "./_components/DelhiveryBulkDialog.tsx";
@@ -313,9 +312,7 @@ function AdminOrdersPageInner() {
     return pool.filter((o: any) => o.awbNumber && !o.isDeleted && LABEL_STATUSES.has(String(o.status)) && (o.labelUrl || o.shippingProvider === "delhivery" || o.shippingProvider === "shipmozo"));
   };
   // 4×6 thermal (one label a page) or A4 (four a page), remembered.
-  const [labelFormat, setLabelFormat] = useState<"4x6" | "a4">(() => {
-    try { return localStorage.getItem("labelFormat") === "a4" ? "a4" : "4x6"; } catch { return "4x6"; }
-  });
+  const [labelFormat, setLabelFormat] = useState<LabelFormat>(savedLabelFormat);
 
   const handleBulkShip = async () => {
     const validOrders = getValidShipOrders();
@@ -379,186 +376,18 @@ function AdminOrdersPageInner() {
         return;
       }
 
-      console.log(`Loading ${results.labels.length} labels for ST4 format`);
-
-      // Load all label PDFs from base64 data (fetched by backend)
-      // A label is either a PDF (RapidShyp, Delhivery) or an image (Shipmozo).
-      const labelPdfs: Array<{ orderNumber: string; pdf?: PDFDocument; image?: Uint8Array; asIs?: boolean; a4Corner?: boolean }> = [];
-      const loadErrors: Array<{ orderNumber: string; error: string }> = [];
-
-      for (const label of results.labels as any[]) {
-        try {
-          // Shipmozo: an image, embedded straight into the merged PDF below. (Wrapping it
-          // in a PDF of its own first came out blank: embedding that page lost the image.)
-          if (label.pngBase64) {
-            const bin = atob(label.pngBase64);
-            const image = new Uint8Array(bin.length);
-            for (let i = 0; i < bin.length; i++) image[i] = bin.charCodeAt(i);
-            if (!image.byteLength) throw new Error("Empty label image");
-            labelPdfs.push({ orderNumber: label.orderNumber, image, asIs: !!label.asIs });
-            continue;
-          }
-          console.log(`Loading label for ${label.orderNumber}`);
-          
-          // Convert base64 to bytes
-          const base64Data = label.pdfBase64;
-          const binaryString = atob(base64Data);
-          const bytes = new Uint8Array(binaryString.length);
-          for (let i = 0; i < binaryString.length; i++) {
-            bytes[i] = binaryString.charCodeAt(i);
-          }
-
-          console.log(`Decoded ${bytes.byteLength} bytes for ${label.orderNumber}`);
-
-          if (bytes.byteLength === 0) {
-            throw new Error('Empty PDF data');
-          }
-
-          const pdf = await PDFDocument.load(bytes, { ignoreEncryption: true });
-          console.log(`Loaded PDF for ${label.orderNumber}, pages: ${pdf.getPageCount()}`);
-          
-          labelPdfs.push({ orderNumber: label.orderNumber, pdf, asIs: !!label.asIs, a4Corner: !!label.a4Corner });
-        } catch (error) {
-          const errorMsg = error instanceof Error ? error.message : 'Unknown error';
-          console.error(`Failed to load label for ${label.orderNumber}:`, errorMsg);
-          loadErrors.push({
-            orderNumber: label.orderNumber,
-            error: errorMsg,
-          });
-        }
-      }
-
-      if (labelPdfs.length === 0) {
-        toast.error("Failed to load any labels");
-        if (loadErrors.length > 0) {
-          setBulkResults({
-            type: "labels",
-            successful: 0,
-            failed: loadErrors.length,
-            details: loadErrors.map((e) => ({
-              orderNumber: e.orderNumber,
-              error: e.error,
-            })),
-          });
-        }
-        setIsProcessingBulk(false);
-        return;
-      }
-
-      console.log(`Successfully loaded ${labelPdfs.length} labels, creating ST4 layout`);
-
-      // Amazon Shipping accepts only its own label at pickup: those come out in a file of
-      // their own, every page exactly as the courier sent it (no logo, no scaling, no grid).
-      const asIsLabels = labelPdfs.filter((e) => e.asIs);
-      if (asIsLabels.length) {
-        labelPdfs.splice(0, labelPdfs.length, ...labelPdfs.filter((e) => !e.asIs));
-        const made = await amazonLabelsPdf(asIsLabels, labelFormat);
-        loadErrors.push(...made.errors);
-        const aUrl = URL.createObjectURL(made.blob);
-        const a = document.createElement("a");
-        a.href = aUrl;
-        a.download = `amazon-labels-${new Date().toISOString().slice(0, 10)}.pdf`;
-        document.body.appendChild(a); a.click(); document.body.removeChild(a);
-        URL.revokeObjectURL(aUrl);
-        toast.success(`Downloaded ${asIsLabels.length} Amazon label(s) as they came, in a separate file`);
-      }
-
-      const mergedPdf = await PDFDocument.create();
-
-      // Draws one label centred in a cell of the page, scaled to fit: a PDF's first page,
-      // or the image itself (PNG, or JPEG by its magic bytes).
-      const drawLabel = async (page: ReturnType<typeof mergedPdf.addPage>, entry: (typeof labelPdfs)[number], x: number, y: number, w: number, h: number) => {
-        if (entry.image) {
-          const isJpg = entry.image[0] === 0xff && entry.image[1] === 0xd8;
-          const img = isJpg ? await mergedPdf.embedJpg(entry.image) : await mergedPdf.embedPng(entry.image);
-          const sc = Math.min(w / img.width, h / img.height);
-          page.drawImage(img, { x: x + (w - img.width * sc) / 2, y: y + (h - img.height * sc) / 2, width: img.width * sc, height: img.height * sc });
-          return;
-        }
-        const [lp] = await mergedPdf.embedPages([entry.pdf!.getPages()[0]]);
-        const sc = Math.min(w / lp.width, h / lp.height);
-        page.drawPage(lp, { x: x + (w - lp.width * sc) / 2, y: y + (h - lp.height * sc) / 2, width: lp.width * sc, height: lp.height * sc });
-      };
-
-      // 4×6 thermal: one label a page (288 × 432 pt), scaled to fit.
-      if (labelFormat === "4x6") {
-        const W = 288, H = 432;
-        for (const entry of labelPdfs) {
-          try {
-            await drawLabel(mergedPdf.addPage([W, H]), entry, 0, 0, W, H);
-          } catch (error) {
-            loadErrors.push({ orderNumber: entry.orderNumber, error: error instanceof Error ? error.message : "Failed to place label" });
-          }
-        }
-      }
-
-      // A4: ST4 layout (2×2 grid on A4 pages)
-      if (labelFormat === "a4") {
-      
-      // A4 dimensions in points (72 points = 1 inch)
-      const A4_WIDTH = 595.28;  // 210mm
-      const A4_HEIGHT = 841.89; // 297mm
-      
-      // Each label occupies 1/4 of A4 page
-      const LABEL_WIDTH = A4_WIDTH / 2;
-      const LABEL_HEIGHT = A4_HEIGHT / 2;
-
-      // Process labels in batches of 4 (one A4 page per batch)
-      for (let i = 0; i < labelPdfs.length; i += 4) {
-        const batch = labelPdfs.slice(i, i + 4);
-        
-        // Create new A4 page
-        const a4Page = mergedPdf.addPage([A4_WIDTH, A4_HEIGHT]);
-        
-        // Position labels in 2×2 grid
-        const positions = [
-          { x: 0, y: LABEL_HEIGHT },           // Top-left
-          { x: LABEL_WIDTH, y: LABEL_HEIGHT }, // Top-right
-          { x: 0, y: 0 },                      // Bottom-left
-          { x: LABEL_WIDTH, y: 0 },            // Bottom-right
-        ];
-
-        for (let j = 0; j < batch.length; j++) {
-          const { orderNumber } = batch[j];
-          const position = positions[j];
-          
-          try {
-            await drawLabel(a4Page, batch[j], position.x, position.y, LABEL_WIDTH, LABEL_HEIGHT);
-            
-            console.log(`Placed label ${orderNumber} at position ${j + 1}/4 on page ${Math.floor(i / 4) + 1}`);
-          } catch (error) {
-            console.error(`Failed to embed label ${orderNumber}:`, error);
-            loadErrors.push({
-              orderNumber,
-              error: error instanceof Error ? error.message : 'Failed to embed in ST4 layout',
-            });
-          }
-        }
-      }
-      }
-
-      // Download merged PDF (none when every label was Amazon's)
-      if (labelPdfs.length) {
-      const mergedPdfBytes = await mergedPdf.save();
-      const blob = new Blob([new Uint8Array(mergedPdfBytes)], { type: "application/pdf" });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `shipping-labels-${labelFormat === "4x6" ? "4x6" : "a4"}-${new Date().toISOString().slice(0, 10)}.pdf`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
-
-      toast.success(labelFormat === "4x6"
-        ? `Downloaded ${labelPdfs.length} labels (4×6, one a page)`
-        : `Downloaded ${labelPdfs.length} labels (${Math.ceil(labelPdfs.length / 4)} A4 pages, four a page)`);
-      }
+      // Every courier's labels in one PDF; Amazon's own label is placed at its printed size.
+      const made = await makeLabelsPdf(results.labels as any[], labelFormat);
+      const loadErrors = made.errors;
+      if (made.blob) {
+        downloadPdf(made.blob, labelFormat);
+        toast.success(`Downloaded ${made.placed} ${made.placed === 1 ? "label" : "labels"} on ${made.pages} ${labelFormat === "a4" ? "A4 " : ""}${made.pages === 1 ? "page" : "pages"}`);
+      } else toast.error("Failed to load any labels");
 
       if (loadErrors.length > 0 || results.errors.length > 0) {
         setBulkResults({
           type: "labels",
-          successful: labelPdfs.length,
+          successful: made.placed,
           failed: loadErrors.length + results.errors.length,
           details: [
             ...loadErrors.map((e) => ({
@@ -1353,9 +1182,9 @@ function AdminOrdersPageInner() {
             </DialogDescription>
           </DialogHeader>
           <div className="flex gap-2 pt-2">
-            {([["4x6", "4×6 thermal (1 a page)"], ["a4", "A4 (4 a page)"]] as const).map(([v, label]) => (
+            {LABEL_FORMATS.map(([v, label]) => (
               <Button key={v} type="button" size="sm" variant={labelFormat === v ? "default" : "outline"}
-                onClick={() => { setLabelFormat(v); try { localStorage.setItem("labelFormat", v); } catch { /* fine */ } }}>
+                onClick={() => { setLabelFormat(v); saveLabelFormat(v); }}>
                 {label}
               </Button>
             ))}
