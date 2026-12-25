@@ -2,7 +2,7 @@ import { useQuery, useMutation, useAction } from "@/lib/firebase-hooks";
 import { api } from "@/lib/firebase-api";
 import { Button } from "@/components/ui/button.tsx";
 import { Link, useParams } from "react-router-dom";
-import { PackageIcon, ArrowLeftIcon } from "lucide-react";
+import { PackageIcon, ArrowLeftIcon, HeartIcon } from "lucide-react";
 import { AdminLayout } from "@/components/admin-layout.tsx";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription, EmptyContent } from "@/components/ui/empty.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
@@ -26,6 +26,7 @@ import { PhonePeRefundPanel } from "./_components/PhonePeRefundPanel.tsx";
 import { PaymentTestPanel } from "./_components/PaymentTestPanel.tsx";
 import { ShippingTrackingPanel, type ShippingFormData, type ManualTrackingFormData } from "./_components/ShippingTrackingPanel.tsx";
 import { DelhiveryShipPanel } from "./_components/DelhiveryShipPanel.tsx";
+import { openThankCards, thankCard } from "./_components/thank-cards.ts";
 import { ShipmozoPanel } from "./_components/ShipmozoPanel.tsx";
 import { PackageCard } from "./_components/PackageCard.tsx";
 import { OrderNavigator } from "./_components/OrderNavigator.tsx";
@@ -608,6 +609,10 @@ function OrderDetailPageInner() {
           {orderId && (
             <PackageCard orderId={orderId} override={(order as any).packageOverride} locked={!!order.awbNumber} />
           )}
+
+          <Button type="button" variant="outline" className="w-full" onClick={() => openThankCards([thankCard(order)])}>
+            <HeartIcon className="mr-2 size-4" /> Thank-you card
+          </Button>
 
           <ShipmozoPanel order={order} />
 

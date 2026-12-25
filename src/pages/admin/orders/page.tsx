@@ -27,6 +27,8 @@ import { Calendar } from "@/components/ui/calendar.tsx";
 import { toast } from "sonner";
 import { useState, useMemo, useEffect } from "react";
 import type { Id } from "@/lib/firebase-api";
+import { ThankCardsTick } from "./_components/ThankCardsTick.tsx";
+import { cardsWithLabels, openThankCards, thankCard } from "./_components/thank-cards.ts";
 import { LABEL_FORMATS, downloadPdf, makeLabelsPdf, saveLabelFormat, savedLabelFormat, type LabelFormat } from "./_components/label-sheets.ts";
 import { ManualOrderDialog } from "./manual-order-dialog.tsx";
 import { buildPackList, packListText as packListTextOf } from "@/lib/pack-list";
@@ -361,6 +363,8 @@ function AdminOrdersPageInner() {
   const handleBulkFetchLabels = async () => {
     const validOrders = getValidLabelOrders();
     if (validOrders.length === 0) return;
+    // On the click itself, or the browser blocks the window.
+    if (cardsWithLabels()) openThankCards(validOrders.map(thankCard));
 
     setIsProcessingBulk(true);
     setShowBulkLabelsDialog(false);
@@ -1189,6 +1193,7 @@ function AdminOrdersPageInner() {
               </Button>
             ))}
           </div>
+          <ThankCardsTick />
           <div className="py-4">
             <p className="text-sm text-muted-foreground mb-2">Orders:</p>
             <div className="max-h-48 overflow-y-auto space-y-1">

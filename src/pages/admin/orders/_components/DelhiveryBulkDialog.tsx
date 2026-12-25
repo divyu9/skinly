@@ -4,6 +4,8 @@ import { toast } from "sonner";
 import { CheckCircle2Icon, LoaderIcon, PrinterIcon, XCircleIcon } from "lucide-react";
 import { Button } from "@/components/ui/button.tsx";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog.tsx";
+import { ThankCardsTick } from "./ThankCardsTick.tsx";
+import { cardsWithLabels, openThankCards, thankCard, type ThankCard } from "./thank-cards.ts";
 import { LABEL_FORMATS, makeLabelsPdf, printPdf, saveLabelFormat, savedLabelFormat, type FetchedLabel, type LabelFormat } from "./label-sheets.ts";
 
 /**
@@ -37,6 +39,7 @@ type Row = {
   id: string; orderNumber: string; city: string; pin: string;
   cmp?: Compare; cmpError?: string; route: Route; smzCourier?: number;
   state?: "booking" | "done" | "failed"; awb?: string; error?: string;
+  card: ThankCard;
 };
 
 const call = <T,>(name: string, data: unknown) => httpsCallable(getFunctions(), name)(data).then((r) => r.data as T);
@@ -72,6 +75,7 @@ export function DelhiveryBulkDialog({ open, onOpenChange, orders }: { open: bool
     const initial: Row[] = orders.filter((o) => !o.awbNumber && !o.isDeleted && !o.addOnTo && !!o.orderNumber && o.status !== "pending_payment" && o.paymentStatus !== "failed").map((o) => ({
       id: o._id, orderNumber: String(o.orderNumber || o._id), route: "skip",
       pin: String(o.shippingAddress?.pincode || ""), city: String(o.shippingAddress?.city || ""),
+      card: thankCard(o),
     }));
     setRows(initial);
     setPhase("quoting");
@@ -119,6 +123,8 @@ export function DelhiveryBulkDialog({ open, onOpenChange, orders }: { open: bool
 
   const booked = rows.filter((r) => r.state === "done");
   const print = async (format: LabelFormat) => {
+    // On the click itself, or the browser blocks the window.
+    const cards = cardsWithLabels() ? openThankCards(booked.map((r) => r.card)) : null;
     setPrinting(format);
     saveLabelFormat(format);
     try {
@@ -127,7 +133,7 @@ export function DelhiveryBulkDialog({ open, onOpenChange, orders }: { open: bool
       const failed = [...got.errors, ...made.errors];
       // A courier can take a minute to make the label of a parcel booked just now.
       if (failed.length) toast.error(`No label yet: ${failed.map((e) => `${e.orderNumber} (${e.error})`).join(", ")}. Press print again in a minute.`, { duration: 12000 });
-      if (made.blob) printPdf(made.blob);
+      if (made.blob) printPdf(made.blob, cards);
     } catch (e: any) {
       toast.error(e?.message || "Could not get the labels");
     } finally { setPrinting(""); }
@@ -241,6 +247,7 @@ export function DelhiveryBulkDialog({ open, onOpenChange, orders }: { open: bool
                 {printing === v ? <LoaderIcon className="mr-2 size-4 animate-spin" /> : <PrinterIcon className="mr-2 size-4" />}{name}
               </Button>
             ))}
+            <ThankCardsTick className="basis-full" />
           </div>
         )}
 

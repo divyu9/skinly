@@ -113,17 +113,23 @@ export function downloadPdf(blob: Blob, format: LabelFormat) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-/** Opens the browser's print window for a PDF, without leaving the page. */
-export function printPdf(blob: Blob) {
-  document.getElementById("label-print-frame")?.remove();
+/**
+ * Opens the browser's print window for a PDF, without leaving the page. With the
+ * thank-you cards window open (`over`) it opens on that one: it is in front, and
+ * a print window on the page behind it would not be seen.
+ */
+export function printPdf(blob: Blob, over?: Window | null) {
+  let page = document;
+  try { if (over && !over.closed && over.document.readyState === "complete" && over.document.body) page = over.document; } catch { /* print from this page */ }
+  page.getElementById("label-print-frame")?.remove();
   const url = URL.createObjectURL(blob);
-  const frame = document.createElement("iframe");
+  const frame = page.createElement("iframe");
   frame.id = "label-print-frame";
   frame.style.cssText = "position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0";
   frame.onload = () => setTimeout(() => {
     try { frame.contentWindow!.focus(); frame.contentWindow!.print(); } catch { window.open(url, "_blank"); }
   }, 300);
   frame.src = url;
-  document.body.appendChild(frame);
+  page.body.appendChild(frame);
   setTimeout(() => URL.revokeObjectURL(url), 10 * 60_000);
 }
